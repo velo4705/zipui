@@ -28,6 +28,8 @@ pub const PixelRect = @import("geometry.zig").PixelRect;
 pub const Size = @import("geometry.zig").Size;
 
 pub const Surface = @import("render/rasterizer.zig").Surface;
+/// Family name of the embedded text atlas, e.g. "Noto Sans".
+pub const font_family = @import("render/font.zig").family_name;
 pub const DirtyRectTracker = @import("render/dirty.zig").DirtyRectTracker;
 pub const DrawCommand = @import("draw.zig").DrawCommand;
 pub const Border = @import("draw.zig").Border;

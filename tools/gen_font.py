@@ -212,7 +212,7 @@ def preview(glyphs, text):
     print()
 
 
-def emit_zig(atlases, kerning, out_path):
+def emit_zig(atlases, kerning, family, out_path):
     base_glyphs = atlases[0][1]
 
     lines = []
@@ -226,6 +226,7 @@ def emit_zig(atlases, kerning, out_path):
     lines.append("pub const first_char: u8 = 32;")
     lines.append("pub const last_char: u8 = 126;")
     lines.append(f"pub const base_size: u8 = {BASE_SIZE};")
+    lines.append(f"pub const family_name: []const u8 = {family!r};")
     lines.append("/// Distance from the top of a line box to the baseline.")
     lines.append(f"pub const ascent: u8 = {ASCENT};")
     lines.append(f"pub const descent: u8 = {LINE_HEIGHT - ASCENT};")
@@ -384,9 +385,10 @@ def main():
     ft, face = load_face(lib, font_path)
     atlases = [(size, render_glyphs(ft, face, size)) for size in SIZES]
     kerning = compute_kerning(ft, face)
+    family = face.contents.family_name.decode() if face.contents.family_name else "Unknown"
     preview(atlases[0][1], "ZiPUI Gallery 0123")
     preview(atlases[0][1], "The quick brown fox jumps!")
-    emit_zig(atlases, kerning, out_path)
+    emit_zig(atlases, kerning, family, out_path)
 
 
 if __name__ == "__main__":

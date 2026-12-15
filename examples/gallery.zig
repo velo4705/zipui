@@ -508,7 +508,7 @@ fn draw(ui: *zipui.Context, userdata: ?*anyopaque) void {
                     _ = ui.text("Aa", .{ .scale = 4, .color = t.accent, .id = 111 });
                     const info = ui.column(.{ .width = 180, .gap = 2 });
                     defer info.end();
-                    _ = ui.text("Noto Sans", .{ .color = t.text, .id = 112 });
+                    _ = ui.text(zipui.font_family, .{ .color = t.text, .id = 112 });
                     _ = ui.text("16/32/48 px, native scale", .{ .color = t.text_muted, .id = 113 });
                 }
 
