@@ -1,0 +1,145 @@
+# ZiPUI
+
+**Zi**g **CPU** **P**rocessing **U**ser **I**nterface - a zero-GPU, immediate-mode native UI framework in pure Zig.
+
+ZiPUI paints into a flat `[]u32` framebuffer with a SIMD software rasterizer and blits it to a native window. There is no Vulkan, Metal, DirectX, OpenGL, SDL or GLFW anywhere in the stack. The Phase 1 Linux backend speaks the X11 wire protocol directly over the Unix socket, so the only thing between your UI code and the X server is Zig.
+
+## Screenshots
+
+| Studio, Midnight | Studio, Daylight |
+| --- | --- |
+| ![Studio in the Midnight theme](docs/gallery-dark.png) | ![Studio in the Daylight theme](docs/gallery-light.png) |
+| **Studio, Nord** | **Studio, Paper** |
+| ![Studio in the Nord theme](docs/gallery-nord.png) | ![Studio in the Paper theme](docs/gallery-paper.png) |
+
+![Phase 1 demo](docs/basic.png)
+
+![Calculator](docs/calculator.png)
+
+## Status (Phase 1)
+
+- [x] Software rasterizer: clipped solid fills, alpha blending, anti-aliased SDF rounded rectangles with borders, gradient fills (linear + radial), soft SDF drop shadows, anti-aliased text
+- [x] Dirty-rectangle tracking with merging, clipping and bounded coalescing
+- [x] Immediate-mode layout: `ui.row().padding(16).gap(8)`, columns, cards with auto height
+- [x] Widget helpers: text, formatted text, button (4 variants, hover/press/click), single-line text input, badge, separator, spacer
+- [x] Native X11 window + `PutImage` blitting, pure Zig, no libX11
+- [x] Event-driven loop that blocks in `poll` (0% idle CPU)
+- [x] Per-frame arena reset with `.retain_capacity`
+- [x] Offscreen backend for CI/screenshots
+- [x] Style gallery demo (`zig build run-gallery`) with **7 themes** and live switching
+- [x] Calculator sample (`zig build run-calc`) with a tested expression evaluator
+- [ ] Wayland / Win32 / Cocoa backends
+- [ ] Glyph cache, text shaping, scrolling, text input
+
+Measured on the development machine with `ReleaseSmall`:
+
+| Metric | example_basic | example_gallery (1200x900) |
+| --- | --- | --- |
+| Binary size | **290 KiB** | **309 KiB** (statically linked, stripped) |
+| Resident memory | **~2.2 MiB** | **~5.1 MiB** (4.3 MiB is the framebuffer) |
+| Idle CPU | **0 ticks over 3 s** | **0 ticks over 3 s** (sleeping in `poll`) |
+
+The calculator (420x600) comes in at **327 KiB** and **~1.9 MiB RSS**, also with 0 idle CPU ticks.
+
+## Build and run
+
+Requires Zig 0.17.0 or newer.
+
+```sh
+zig build              # build the library and all examples
+zig build run          # open the Phase 1 demo window
+zig build run-gallery  # open the style gallery
+zig build run-calc     # open the calculator
+zig build test         # run unit tests
+zig build -Doptimize=ReleaseSmall
+```
+
+Without a display (or with `ZIPUI_HEADLESS=1`) each demo renders exactly one frame offscreen and exits. `ZIPUI_DUMP=/tmp/frame.ppm` writes the last framebuffer as a PPM. The gallery accepts `ZIPUI_THEME=Nord` (any theme name or index) or `ZIPUI_LIGHT=1` to pick the palette, and `ZIPUI_SEARCH=card` to prefill the search field.
+
+Controls: hover the buttons, click to increment the counter, press Esc or close the window to quit. In the gallery, the theme chips in the rail (or the theme button in the top bar) switch the whole theme with a single full repaint. The calculator accepts both clicks and the keyboard (digits, `+-*/()`, Enter for `=`, Backspace, Esc to clear).
+
+## Designing a UI with it
+
+Widgets are plain function calls on a `Context`, composed with layout scopes:
+
+```zig
+const root = ui.column(.{ .padding = .all(28), .gap = 14 });
+defer root.end();
+
+const header = ui.row(.{ .height = 28, .gap = 12, .cross_align = .center });
+defer header.end();
+_ = ui.text("ZiPUI Studio", .{ .scale = 2, .color = ui.theme.text });
+_ = ui.spacerTo(150 + 12);
+if (ui.button("Nord", .{ .min_width = 150, .variant = .secondary }).clicked) {
+    ui.theme = Theme.nord;
+    ui.invalidateAll();
+}
+
+const card = ui.card(.{ .width = 420, .padding = .all(20), .gap = 10 });
+defer card.end();
+_ = ui.text("Button variants", .{ .scale = 2 });
+_ = ui.button("Primary", .{ .variant = .primary });
+_ = ui.button("Danger", .{ .variant = .danger });
+```
+
+## Architecture
+
+```
+examples/basic.zig
+        |
+        v
+src/app.zig  ----------- event loop, framebuffer, dirty-region present
+   |        |
+   |        +--> src/platform/window.zig --+--> x11.zig    (X11 wire protocol)
+   |                                      +--> headless.zig (offscreen)
+   |
+   v
+src/context.zig  ------- immediate-mode layout + widgets + damage tracking
+   |        |
+   |        +--> src/render/font.zig
+   |
+   v
+src/draw.zig  ---------- flat DrawCommand display list
+   |
+   v
+src/render/rasterizer.zig  -- SIMD software rasterizer
+   |
+   v
+src/render/dirty.zig  ------ damage merging/clipping
+        |
+        v
+   framebuffer []u32  ---> PutImage ---> X server
+```
+
+### Pixel format
+
+The canonical framebuffer is `0xAARRGGBB` in a `u32`, alpha in the high byte. The X11 backend converts to the server visual's channel masks at blit time, so the renderer never cares about BGRX vs RGBX.
+
+### Dirty rectangles
+
+Every widget reports a stable identity, its rectangle and a visual signature. When the rectangle moves or the signature changes (hover, counter text, ...), the old and new rectangles are unioned into a `DirtyRectTracker`. The app then replays the whole display list once per damaged region with the clip set to that region, and sends only those regions to the window. Static frames do no rasterization and no blitting at all. Widgets that disappear damage their old area on the next frame.
+
+### Zero-allocation frames
+
+The command list, layout stack and widget-state table are fixed or capacity-retained. Strings that only live for one frame are allocated from a `std.heap.ArenaAllocator` which is reset with `.retain_capacity` after every present. After warm-up a frame performs no heap allocations.
+
+### CPU rasterizer
+
+- Opaque fills: 8 pixels at a time as `@Vector(8, u32)` stores with scalar head/tail handling.
+- Rounded rectangles: the rounded-box SDF is evaluated 8 pixel centers at a time with `@Vector(8, f32)` math (`@sqrt`, `@abs`, `@max`, `@min`); the resulting analytic coverage drives the AA blend, with optional vertical gradient fill, border and blurred drop shadow.
+- Gradients: vertical two-stop linear fills reuse the SIMD span path; radial glows vectorize the distance field 8 pixels at a time.
+- Text: an embedded multi-resolution (16/32/48 px) grayscale glyph atlas, blended with the text color and sampled from the nearest raster for the requested scale.
+
+## Platform layer
+
+Phase 1 targets Linux/X11. `src/platform/x11.zig` implements the protocol subset directly: connection setup with MIT-MAGIC-COOKIE-1 auth, window/GC creation, atoms and window properties, keyboard mapping, `PutImage`, and the event packets for expose, resize, pointer, keyboard and close. The socket is waited on with `std.posix.poll`, so idle windows cost nothing.
+
+`src/platform/window.zig` is the facade every other part of the framework uses. Win32, Cocoa and Wayland backends slot in there without touching the UI or render layers.
+
+## Known Phase 1 limitations
+
+- Layout is single-pass and intrinsic sizing is limited: containers auto-size along their main axis; the cross axis shrinks to content only for start/stretch alignment (centered children are positioned against the provisional extent).
+- Text uses a multi-resolution Noto Sans atlas (see `third_party/Noto-OFL.txt`): no runtime font files, glyph cache or shaping yet.
+- Text input is single-line ASCII: no selection, clipboard, or IME yet. No scrolling or resize hints beyond what the WM does.
+- Horizontal linear gradients rasterize one column at a time (the vertical path is the SIMD fast path).
+- X11 only; no Wayland yet.

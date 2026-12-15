@@ -1,0 +1,18 @@
+.{
+    .name = .zipui,
+    .version = "0.1.0",
+    // Unique package identity. Regenerate if this project is ever forked.
+    .fingerprint = 0x01b98be5044ff266,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "examples",
+        "tools",
+        "docs",
+        "third_party",
+        "README.md",
+    },
+}
