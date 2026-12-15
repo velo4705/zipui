@@ -43,6 +43,8 @@ pub const Event = union(enum) {
     mouse_leave,
     mouse_down: struct { pos: Vec2, button: MouseButton },
     mouse_up: struct { pos: Vec2, button: MouseButton },
+    /// Wheel movement in notches; positive y scrolls down.
+    scroll: Vec2,
     key_down: Key,
     key_up: Key,
     /// The window is going away (close button, WM_DELETE_WINDOW, ...).

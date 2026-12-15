@@ -75,8 +75,61 @@ pub fn build(b: *std.Build) void {
     const run_calc_step = b.step("run-calc", "Run the calculator");
     run_calc_step.dependOn(&run_calc_cmd.step);
 
+    // Stress-test torture app + headless harness.
+    const stress = b.addExecutable(.{
+        .name = "example_stress",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/stress.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zipui", .module = zipui },
+            },
+        }),
+    });
+    b.installArtifact(stress);
+    const run_stress_cmd = b.addRunArtifact(stress);
+    run_stress_cmd.step.dependOn(b.getInstallStep());
+    run_stress_cmd.addPassthruArgs();
+    const run_stress_step = b.step("run-stress", "Run the stress-test app");
+    run_stress_step.dependOn(&run_stress_cmd.step);
+
     const calc_tests = b.addTest(.{ .root_module = calculator.root_module });
     const run_calc_tests = b.addRunArtifact(calc_tests);
+
+    // Rasterizer microbenchmarks: `zig build bench -Doptimize=ReleaseFast`.
+    const bench = b.addExecutable(.{
+        .name = "bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zipui", .module = zipui },
+            },
+        }),
+    });
+    const run_bench = b.addRunArtifact(bench);
+    const bench_step = b.step("bench", "Run CPU rasterizer benchmarks");
+    bench_step.dependOn(&run_bench.step);
+
+    // Benchmark dashboard drawn with the framework itself.
+    const bench_charts = b.addExecutable(.{
+        .name = "bench_charts",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/charts.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zipui", .module = zipui },
+            },
+        }),
+    });
+    b.installArtifact(bench_charts);
+    const run_bench_charts = b.addRunArtifact(bench_charts);
+    run_bench_charts.step.dependOn(b.getInstallStep());
+    const bench_charts_step = b.step("run-bench-charts", "Render the benchmark charts");
+    bench_charts_step.dependOn(&run_bench_charts.step);
 
     // `zig build test` runs every `test` block in the library.
     const unit_tests = b.addTest(.{ .root_module = zipui });

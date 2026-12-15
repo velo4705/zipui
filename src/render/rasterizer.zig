@@ -374,8 +374,21 @@ fn fillRoundedRectSdf(surface: Surface, cmd: draw.RoundedRectCommand, clip: Pixe
             cmd.fill;
         const fill_a: f32 = @floatFromInt(fill_color.a);
 
+        // Rows in the straight middle section are fully covered away from the
+        // rounded corners; fill those spans with plain SIMD stores instead of
+        // evaluating the distance field pixel by pixel.
+        const straight_y = py >= rect.y + radius + 1 and py <= rect.bottom() - radius - 1;
+        const straight_x0: i32 = @intFromFloat(@ceil(rect.x + radius + 1));
+        const straight_x1: i32 = @intFromFloat(@floor(rect.right() - radius - 1));
+
         var x = area.x;
         while (x < area.right()) : (x += 8) {
+            if (straight_y and fill_color.a == 255 and x >= straight_x0 and x + 8 <= straight_x1) {
+                const v: Vec8u32 = @splat(fill_color.toU32());
+                const dst: *align(4) Vec8u32 = @ptrCast(&surface.pixels[row + @as(usize, @intCast(x))]);
+                dst.* = v;
+                continue;
+            }
             const px = @as(Vec8f32, @splat(@as(f32, @floatFromInt(x)) + 0.5)) + lane_offsets;
             const dist_outer = roundedBoxDistance(px, py, center, half, radius);
             const outer = coverage(dist_outer);
@@ -494,6 +507,37 @@ fn drawText(surface: Surface, cmd: draw.TextCommand, clip: PixelRect) void {
         const area = PixelRect.fromRect(.{ .x = gx, .y = gy, .w = dw, .h = dh }).intersect(clip);
 
         if (!area.isEmpty() and ag.width > 0 and ag.height > 0) {
+            const ca = @as(f32, @floatFromInt(cmd.color.a)) / 255.0;
+            const exact = ag.width == @as(u32, g.width) * scale and
+                ag.height == @as(u32, g.height) * scale and
+                gx == @floor(gx) and gy == @floor(gy);
+            if (exact) {
+                // One atlas pixel per destination pixel: skip empty pixels
+                // and sample the RGB coverage directly.
+                const ox: i32 = @intFromFloat(gx);
+                const oy: i32 = @intFromFloat(gy);
+                var ay: u32 = 0;
+                while (ay < ag.height) : (ay += 1) {
+                    const yy = oy + @as(i32, @intCast(ay));
+                    if (yy < clip.y or yy >= clip.bottom()) continue;
+                    const row = surface.rowOffset(yy);
+                    var ax: u32 = 0;
+                    while (ax < ag.width) : (ax += 1) {
+                        const xx = ox + @as(i32, @intCast(ax));
+                        if (xx < clip.x or xx >= clip.right()) continue;
+                        const c = font.coverage(atlas, ag, ax, ay);
+                        if ((c[0] | c[1] | c[2]) == 0) continue;
+                        const cr = @as(f32, @floatFromInt(c[0])) / 255.0 * ca;
+                        const cg = @as(f32, @floatFromInt(c[1])) / 255.0 * ca;
+                        const cb = @as(f32, @floatFromInt(c[2])) / 255.0 * ca;
+                        const idx = row + @as(usize, @intCast(xx));
+                        surface.pixels[idx] = blendSubpixel(surface.pixels[idx], cmd.color, cr, cg, cb);
+                    }
+                }
+                pen_x += @as(f32, @floatFromInt(g.advance)) * sf;
+                prev_ch = ch;
+                continue;
+            }
             const inv_w = 1.0 / dw;
             const inv_h = 1.0 / dh;
             const src_w: f32 = @floatFromInt(ag.width);
@@ -508,7 +552,6 @@ fn drawText(surface: Surface, cmd: draw.TextCommand, clip: PixelRect) void {
                     const u = (@as(f32, @floatFromInt(x)) + 0.5 - gx) * inv_w;
                     const sx = u * src_w - 0.5;
                     const cov = sampleGlyph(atlas, ag, sx, sy);
-                    const ca = @as(f32, @floatFromInt(cmd.color.a)) / 255.0;
                     const cr = cov.r * ca;
                     const cg = cov.g * ca;
                     const cb = cov.b * ca;

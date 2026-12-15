@@ -18,6 +18,8 @@ pub const InputState = struct {
     mouse_button: MouseButton = .left,
     pressed: bool = false,
     released: bool = false,
+    /// Wheel movement accumulated for this frame, in notches.
+    scroll: Vec2 = .{},
     key_pressed: ?Key = null,
     /// Every key-down edge in this event batch, in order. Text fields consume
     /// the whole queue; simple widgets can keep using `key_pressed`.
@@ -40,6 +42,7 @@ pub const InputState = struct {
                 self.mouse_button = m.button;
                 self.released = true;
             },
+            .scroll => |d| self.scroll = self.scroll.add(d),
             .key_down => |k| {
                 self.key_pressed = k;
                 if (self.key_len < self.key_queue.len) {
@@ -55,6 +58,7 @@ pub const InputState = struct {
     pub fn endFrame(self: *InputState) void {
         self.pressed = false;
         self.released = false;
+        self.scroll = .{};
         self.key_pressed = null;
         self.key_len = 0;
     }

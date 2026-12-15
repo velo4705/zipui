@@ -611,6 +611,14 @@ pub const Window = struct {
                 self.enqueue(if (code == 2) .{ .key_down = key } else .{ .key_up = key });
             },
             4, 5 => {
+                if (pkt[1] >= 4 and pkt[1] <= 7) {
+                    const dir: f32 = if (pkt[1] == 4 or pkt[1] == 6) -1 else 1;
+                    self.enqueue(.{ .scroll = .{
+                        .x = if (pkt[1] >= 6) dir else 0,
+                        .y = if (pkt[1] <= 5) dir else 0,
+                    } });
+                    return;
+                }
                 const button: MouseButton = switch (pkt[1]) {
                     1 => .left,
                     2 => .middle,

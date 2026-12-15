@@ -8,7 +8,7 @@ const std = @import("std");
 pub const first_char: u8 = 32;
 pub const last_char: u8 = 126;
 pub const base_size: u8 = 16;
-pub const family_name: []const u8 = 'Noto Sans';
+pub const family_name: []const u8 = "Noto Sans";
 /// Distance from the top of a line box to the baseline.
 pub const ascent: u8 = 14;
 pub const descent: u8 = 6;

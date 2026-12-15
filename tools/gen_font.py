@@ -226,7 +226,7 @@ def emit_zig(atlases, kerning, family, out_path):
     lines.append("pub const first_char: u8 = 32;")
     lines.append("pub const last_char: u8 = 126;")
     lines.append(f"pub const base_size: u8 = {BASE_SIZE};")
-    lines.append(f"pub const family_name: []const u8 = {family!r};")
+    lines.append(f'pub const family_name: []const u8 = "{family}";')
     lines.append("/// Distance from the top of a line box to the baseline.")
     lines.append(f"pub const ascent: u8 = {ASCENT};")
     lines.append(f"pub const descent: u8 = {LINE_HEIGHT - ASCENT};")
