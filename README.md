@@ -42,6 +42,58 @@ Measured on the development machine with `ReleaseSmall`:
 
 The calculator (420x600) comes in at **571 KiB** and **~2.0 MiB RSS**, also with 0 idle CPU ticks.
 
+## Stress test (100k rows, 4K, 100k frames)
+
+`examples/stress.zig` is a torture app: a 100,000-row virtualized log grid with live
+filtering, wheel/keyboard scrolling, theme switching and viewport resizes. It doubles
+as a headless harness that prints CSV.
+
+```sh
+zig build run-stress                                  # interactive
+ZIPUI_STRESS=endurance zig build run-stress            # 100,000 frames
+ZIPUI_STRESS=4k zig build run-stress                   # 4K full-redraw
+zig build run-stress-charts                           # docs/stress.png
+```
+
+Measured in `ReleaseFast` on this machine (`bench/stress_endurance.csv`,
+`bench/stress_4k.csv`):
+
+| Torture case | Result |
+| --- | --- |
+| 100,000 rows, visible at 1200x900 | ~34 rows evaluated, 400 KiB match index |
+| RSS over 100,000 frames | **5.3-5.8 MiB, drift -0.5 MiB** (min-max) |
+| Scroll frame | **p50 0.20 ms, p99 2.66 ms** |
+| Typing + 100k-row filter | **p50 9.41 ms, p99 20.35 ms** (filter scan alone ~10.8 ms) |
+| Theme switch / resize | **p50 0.35 ms, p99 2.91 ms** |
+| 4K (3840x2160) full redraw | **p50 10.08 ms, p99 20.22 ms, 33.4 MiB RSS** |
+
+The UI pass stays sub-millisecond; the synchronous full-text scan of 100k rows is
+what dominates typing frames. An index or a worker thread is the app's next move,
+not a framework change.
+
+### Memory and scaling formula
+
+```
+peak RAM  ~=  base runtime (1.5-2 MB)
+          +  framebuffer (W * H * 4 bytes)
+          +  font atlas (0.33 MiB)
+          +  cached layers (optional, W * H * 4 each)
+          +  application data
+```
+
+Measured points: 420x600 calculator **2.0 MiB**; 720x480 demo **2.4 MiB**;
+1200x900 studio **9.5 MiB** (4.12 MiB framebuffer + 4.12 MiB background layer;
+5.3 MiB without the layer); 3840x2160 **33.4 MiB** (31.6 MiB framebuffer).
+Widget count and row count add almost nothing: the per-frame arena and the
+virtualized layout mean 100,000 rows cost the UI no more memory than 30.
+
+### Honest ceiling
+
+- **Sweet spot:** IDEs, log/telemetry viewers, database clients, audio/MIDI tools,
+  system monitors, local AI interfaces - tens of thousands of rows, large windows.
+- **Out of scope:** 3D viewports, video editors, full-screen 4K particle canvases -
+  those belong on a GPU.
+
 ## Build and run
 
 Requires Zig 0.17.0 or newer.

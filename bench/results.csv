@@ -1,29 +1,29 @@
 section,label,value,unit
-raster,Solid fill,9722.0000,Mpx/s
-raster,Alpha blend,1248.4000,Mpx/s
-raster,SDF card + shadow,195.4000,Mpx/s
-raster,SDF card flat,343.3000,Mpx/s
-raster,Linear gradient,9722.1000,Mpx/s
-raster,Radial glow,244.1000,Mpx/s
-raster,Layer blit,4578.0000,Mpx/s
-scaling,720p,0.0783,ms
-scaling,1080p,0.2133,ms
-scaling,1440p,0.5266,ms
-scaling,4K,2.9252,ms
-text,Body 128 chars,0.1166,ms
-text,Heading x3,0.2034,ms
-text,100 damage rects,0.0027,ms
-binary,Basic,535.3359,KiB
-binary,Studio,557.2266,KiB
-binary,Calculator,570.8984,KiB
-rss,Basic,2.3945,MiB
-rss,Studio,9.4688,MiB
-rss,Calculator,1.9961,MiB
-rss,Studio anonymous,8.9141,MiB
-rss,Studio file-backed,0.5547,MiB
-startup,Basic,10.3057,ms
-startup,Studio,39.3397,ms
-startup,Calculator,10.5905,ms
+raster,Solid fill,11514.1000,Mpx/s
+raster,Alpha blend,1474.6000,Mpx/s
+raster,SDF card + shadow,354.7000,Mpx/s
+raster,SDF card flat,1605.4000,Mpx/s
+raster,Linear gradient,10203.2000,Mpx/s
+raster,Radial glow,257.9000,Mpx/s
+raster,Layer blit,5037.8000,Mpx/s
+scaling,720p,0.0884,ms
+scaling,1080p,0.1801,ms
+scaling,1440p,0.5645,ms
+scaling,4K,2.7386,ms
+text,Body 128 chars,0.0328,ms
+text,Heading x3,0.1994,ms
+text,100 damage rects,0.0024,ms
+binary,Basic,538.2578,KiB
+binary,Studio,560.1484,KiB
+binary,Calculator,573.8203,KiB
+rss,Basic,2.4062,MiB
+rss,Studio,9.4766,MiB
+rss,Calculator,2.0156,MiB
+rss,Studio anonymous,8.9336,MiB
+rss,Studio file-backed,0.5430,MiB
+startup,Basic,8.6297,ms
+startup,Studio,24.5033,ms
+startup,Calculator,8.0797,ms
 cpu,Basic,0.0000,ticks
 cpu,Studio,0.0000,ticks
 cpu,Calculator,0.0000,ticks

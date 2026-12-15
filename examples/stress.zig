@@ -45,6 +45,11 @@ const Stress = struct {
 
     fn refilter(self: *Stress) void {
         const needle = self.search[0..self.search_len];
+        if (needle.len == 0) {
+            for (0..row_count) |i| self.filtered[i] = @intCast(i);
+            self.filtered_len = row_count;
+            return;
+        }
         var buf: [192]u8 = undefined;
         var n: usize = 0;
         var i: u32 = 0;
@@ -262,8 +267,9 @@ fn readRssKib(io: Io) u32 {
     var lines = std.mem.splitScalar(u8, buf[0..n], '\n');
     while (lines.next()) |line| {
         if (std.mem.startsWith(u8, line, "VmRSS:")) {
-            const rest = std.mem.trim(u8, line["VmRSS:".len..], " kB");
-            return std.fmt.parseInt(u32, rest, 10) catch 0;
+            var tok = std.mem.tokenizeAny(u8, line["VmRSS:".len..], " \t");
+            const value = tok.next() orelse return 0;
+            return std.fmt.parseInt(u32, value, 10) catch 0;
         }
     }
     return 0;
@@ -305,6 +311,8 @@ fn runHarness(init: std.process.Init, width: u32, height: u32, frames: usize, fu
     try out.print("config,frames,{d},frames\n", .{frames});
 
     var hists = [_]Hist{ .{}, .{}, .{} };
+    var filter_ns: u64 = 0;
+    var filter_calls: u64 = 0;
     var rss_first: u32 = 0;
     var rss_at_1000: u32 = 0;
     var rss_last: u32 = 0;
@@ -314,6 +322,7 @@ fn runHarness(init: std.process.Init, width: u32, height: u32, frames: usize, fu
 
     const t_start = Io.Timestamp.now(io, .awake);
     for (0..frames) |frame| {
+        const t0 = Io.Timestamp.now(io, .awake);
         var category: usize = 0; // 0 scroll, 1 typing, 2 heavy
         if (full_redraw) {
             ctx.invalidateAll();
@@ -331,7 +340,11 @@ fn runHarness(init: std.process.Init, width: u32, height: u32, frames: usize, fu
             category = 2;
         } else if (frame % 7 == 0) {
             typeChar(&stress);
+            const f0 = Io.Timestamp.now(io, .awake);
             stress.refilter();
+            const f1 = Io.Timestamp.now(io, .awake);
+            filter_ns += @intCast(f1.nanoseconds - f0.nanoseconds);
+            filter_calls += 1;
             stress.dirty_list = true;
             category = 1;
         } else {
@@ -339,7 +352,6 @@ fn runHarness(init: std.process.Init, width: u32, height: u32, frames: usize, fu
             stress.dirty_list = true;
         }
 
-        const t0 = Io.Timestamp.now(io, .awake);
         ctx.frame_time_ms = @as(f64, @floatFromInt(t0.nanoseconds)) / std.time.ns_per_ms;
         ctx.beginFrame();
         draw(&ctx, &stress, false);
@@ -371,6 +383,8 @@ fn runHarness(init: std.process.Init, width: u32, height: u32, frames: usize, fu
     try out.print("mem,max,{d:.1},MiB\n", .{@as(f64, @floatFromInt(rss_max)) / 1024.0});
     try out.print("mem,drift_1000_to_last,{d:.1},MiB\n", .{(@as(f64, @floatFromInt(rss_last)) - @as(f64, @floatFromInt(rss_at_1000))) / 1024.0});
     try out.print("wall,total,{d:.2},s\n", .{wall_s});
+    try out.print("filter,mean,{d:.3},ms\n", .{if (filter_calls > 0) @as(f64, @floatFromInt(filter_ns)) / @as(f64, @floatFromInt(filter_calls)) / std.time.ns_per_ms else 0});
+    try out.print("filter,calls,{d},frames\n", .{filter_calls});
     try out.print("rows,total,{d},rows\n", .{row_count});
     try out.print("rows,index_bytes,{d},KiB\n", .{@as(f64, @floatFromInt(row_count * 4)) / 1024.0});
     try out.print("rows,max_visible,{d},rows\n", .{max_visible_rows});

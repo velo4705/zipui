@@ -131,6 +131,24 @@ pub fn build(b: *std.Build) void {
     const bench_charts_step = b.step("run-bench-charts", "Render the benchmark charts");
     bench_charts_step.dependOn(&run_bench_charts.step);
 
+    // Stress-test dashboard.
+    const stress_charts = b.addExecutable(.{
+        .name = "stress_charts",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/stress_charts.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zipui", .module = zipui },
+            },
+        }),
+    });
+    b.installArtifact(stress_charts);
+    const run_stress_charts = b.addRunArtifact(stress_charts);
+    run_stress_charts.step.dependOn(b.getInstallStep());
+    const stress_charts_step = b.step("run-stress-charts", "Render the stress-test charts");
+    stress_charts_step.dependOn(&run_stress_charts.step);
+
     // `zig build test` runs every `test` block in the library.
     const unit_tests = b.addTest(.{ .root_module = zipui });
     const run_unit_tests = b.addRunArtifact(unit_tests);
