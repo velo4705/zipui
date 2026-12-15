@@ -33,6 +33,13 @@ pub const RoundedRectCommand = struct {
     rim: ?Color = null,
 };
 
+/// A pre-rasterized layer, copied verbatim into the target surface.
+pub const ImageCommand = struct {
+    rect: Rect,
+    pixels: []const u32,
+    stride: u32,
+};
+
 pub const TextCommand = struct {
     pos: Vec2,
     text: []const u8,
@@ -85,6 +92,8 @@ pub const DrawCommand = union(enum) {
     linear_gradient: GradientCommand,
     /// Radial gradient for glows.
     radial_gradient: RadialGradientCommand,
+    /// Cached layer blit.
+    image: ImageCommand,
     /// Intersect the current clip with `rect`.
     push_clip: Rect,
     /// Restore the previous clip.

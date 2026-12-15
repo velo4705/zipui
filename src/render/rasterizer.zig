@@ -75,6 +75,7 @@ pub fn renderRegion(surface: Surface, commands: []const DrawCommand, region: Pix
             .text => |c| drawText(surface, c, clip),
             .linear_gradient => |c| fillGradient(surface, c, clip),
             .radial_gradient => |c| fillRadialGradient(surface, c, clip),
+            .image => |c| blitImage(surface, c, clip),
             .push_clip => |r| {
                 const cl = PixelRect.fromRect(r).intersect(clip);
                 if (clip_depth < clip_stack.len) {
@@ -92,6 +93,24 @@ pub fn renderRegion(surface: Surface, commands: []const DrawCommand, region: Pix
                 }
             },
         }
+    }
+}
+
+/// Copies a cached layer into the surface. Layers are opaque, so this is a
+/// per-row memcpy (the same shape as a `PutImage`).
+fn blitImage(surface: Surface, cmd: draw.ImageCommand, clip: PixelRect) void {
+    const area = PixelRect.fromRect(cmd.rect).intersect(clip);
+    if (area.isEmpty()) return;
+    // Layers are captured in surface coordinates from the origin, so the
+    // source index is the absolute pixel coordinate.
+    const needed_h: usize = @intCast(@max(0, area.bottom()));
+    if (cmd.pixels.len < @as(usize, cmd.stride) * needed_h) return;
+
+    var y = area.y;
+    while (y < area.bottom()) : (y += 1) {
+        const src = @as(usize, @intCast(y)) * cmd.stride + @as(usize, @intCast(area.x));
+        const dst = surface.rowOffset(y) + @as(usize, @intCast(area.x));
+        @memcpy(surface.pixels[dst..][0..@intCast(area.w)], cmd.pixels[src..][0..@intCast(area.w)]);
     }
 }
 
@@ -720,6 +739,17 @@ test "rounded rect shadow darkens outside the shape" {
     try std.testing.expect((px[34 * 48 + 24] & 0xff) < 0x10);
     // Far corner is untouched.
     try std.testing.expectEqual(@as(u32, 0xff101010), px[0]);
+}
+
+test "image command copies a cached layer" {
+    var layer: [8 * 8]u32 = undefined;
+    @memset(&layer, 0xffff0000);
+    var px: [8 * 8]u32 = undefined;
+    const s = testSurface(&px, 8, 8);
+    render(s, &.{.{ .image = .{ .rect = Rect.init(2, 3, 4, 4), .pixels = &layer, .stride = 8 } }});
+    try std.testing.expectEqual(@as(u32, 0xffff0000), px[3 * 8 + 2]);
+    try std.testing.expectEqual(@as(u32, 0xffff0000), px[6 * 8 + 5]);
+    try std.testing.expectEqual(@as(u32, 0xff101010), px[3 * 8 + 6]);
 }
 
 test "LCD coverage varies per channel at glyph edges" {

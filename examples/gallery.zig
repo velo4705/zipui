@@ -241,22 +241,30 @@ fn draw(ui: *zipui.Context, userdata: ?*anyopaque) void {
     const t = ui.theme;
     const vp = ui.viewport();
 
-    // Layered background: a soft vertical gradient plus two radial glows.
-    ui.linearGradient(vp, zipui.Color.lerp(t.background, t.accent, 0.04), t.background);
-    ui.radialGradient(
-        .{ .x = vp.w - 760, .y = -320, .w = 1200, .h = 1200 },
-        .{ .x = vp.w - 140, .y = 220 },
-        640,
-        t.accent.withAlpha(26),
-        t.accent.withAlpha(0),
-    );
-    ui.radialGradient(
-        .{ .x = -360, .y = vp.h - 620, .w = 1000, .h = 1000 },
-        .{ .x = 120, .y = vp.h - 120 },
-        500,
-        t.success.withAlpha(12),
-        t.success.withAlpha(0),
-    );
+    // Layered background: a soft vertical gradient plus two radial glows,
+    // rasterized once per theme/size and blitted as a single cached image.
+    {
+        var bg_sig = std.hash.Wyhash.init(0xb6);
+        bg_sig.update(std.mem.asBytes(&demo.theme_index));
+        bg_sig.update(std.mem.asBytes(&vp));
+        const bg = ui.beginLayer(900, vp, bg_sig.final());
+        defer bg.end();
+        ui.linearGradient(vp, zipui.Color.lerp(t.background, t.accent, 0.04), t.background);
+        ui.radialGradient(
+            .{ .x = vp.w - 760, .y = -320, .w = 1200, .h = 1200 },
+            .{ .x = vp.w - 140, .y = 220 },
+            640,
+            t.accent.withAlpha(26),
+            t.accent.withAlpha(0),
+        );
+        ui.radialGradient(
+            .{ .x = -360, .y = vp.h - 620, .w = 1000, .h = 1000 },
+            .{ .x = 120, .y = vp.h - 120 },
+            500,
+            t.success.withAlpha(12),
+            t.success.withAlpha(0),
+        );
+    }
 
     const shell = ui.row(.{ .width = vp.w, .height = vp.h, .gap = 0 });
     defer shell.end();

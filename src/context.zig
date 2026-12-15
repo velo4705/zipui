@@ -23,6 +23,7 @@ const draw = @import("draw.zig");
 const input_mod = @import("input.zig");
 const font = @import("render/font.zig");
 const dirty_mod = @import("render/dirty.zig");
+const rasterizer = @import("render/rasterizer.zig");
 
 pub const Vec2 = geometry.Vec2;
 pub const Rect = geometry.Rect;
@@ -44,6 +45,7 @@ pub const Align = enum { start, center, end, stretch };
 pub const max_layout_depth = 48;
 pub const max_widget_states = 256;
 pub const max_animations = 64;
+pub const max_layers = 8;
 
 pub const FrameOptions = struct {
     padding: Edges = .{},
@@ -140,6 +142,28 @@ const WidgetState = struct {
     rect: PixelRect = .{},
     signature: u64 = 0,
     last_frame: u64 = 0,
+};
+
+const LayerState = struct {
+    id: u64 = 0,
+    signature: u64 = 0,
+    pixels: []u32 = &.{},
+    width: u32 = 0,
+    height: u32 = 0,
+    valid: bool = false,
+};
+
+/// Handle to an in-progress layer capture. Draw between `beginLayer` and
+/// `end`; the recorded commands are replaced by a single cached image blit.
+pub const Layer = struct {
+    ctx: *Context,
+    index: usize,
+    start: usize,
+    rect: Rect,
+
+    pub fn end(self: Layer) void {
+        self.ctx.endLayer(self);
+    }
 };
 
 const Animation = struct {
@@ -263,6 +287,7 @@ pub const Context = struct {
     /// Monotonic frame time in milliseconds, set by the app driver.
     frame_time_ms: f64 = 0,
     animations: [max_animations]Animation = std.mem.zeroes([max_animations]Animation),
+    layers: [max_layers]LayerState = std.mem.zeroes([max_layers]LayerState),
     theme: Theme = Theme.dark,
     err: ?std.mem.Allocator.Error = null,
 
@@ -278,6 +303,9 @@ pub const Context = struct {
     }
 
     pub fn deinit(self: *Context) void {
+        for (&self.layers) |*l| {
+            if (l.pixels.len > 0) self.gpa.free(l.pixels);
+        }
         self.commands.deinit(self.gpa);
         self.arena.deinit();
         self.* = undefined;
@@ -312,6 +340,66 @@ pub const Context = struct {
         const wanted = self.redraw_requested;
         self.redraw_requested = false;
         return wanted;
+    }
+
+    /// Starts capturing commands into a cached layer. The layer is rasterized
+    /// once per `signature` and thereafter blitted as a single image command.
+    /// Content must be opaque and drawn in surface coordinates.
+    pub fn beginLayer(self: *Context, id: u64, rect: Rect, signature: u64) Layer {
+        const w: u32 = @intFromFloat(@max(1, @ceil(rect.right())));
+        const h: u32 = @intFromFloat(@max(1, @ceil(rect.bottom())));
+
+        var chosen: ?usize = null;
+        var free: ?usize = null;
+        for (&self.layers, 0..) |*l, i| {
+            if (l.id == id) {
+                chosen = i;
+                break;
+            }
+            if (free == null and l.pixels.len == 0) free = i;
+        }
+        const idx = chosen orelse blk: {
+            const i = free orelse 0;
+            if (self.layers[i].pixels.len > 0) self.gpa.free(self.layers[i].pixels);
+            self.layers[i] = .{ .id = id };
+            break :blk i;
+        };
+        const l = &self.layers[idx];
+        if (l.width != w or l.height != h) {
+            if (l.pixels.len > 0) self.gpa.free(l.pixels);
+            l.pixels = self.gpa.alloc(u32, @as(usize, w) * h) catch blk: {
+                self.err = error.OutOfMemory;
+                break :blk &[_]u32{};
+            };
+            l.width = w;
+            l.height = h;
+            l.valid = false;
+        }
+        if (l.signature != signature) {
+            l.signature = signature;
+            l.valid = false;
+        }
+        return .{ .ctx = self, .index = idx, .start = self.commands.items.len, .rect = rect };
+    }
+
+    fn endLayer(self: *Context, layer: Layer) void {
+        const l = &self.layers[layer.index];
+        if (!l.valid and l.pixels.len > 0) {
+            const surface = rasterizer.Surface.init(l.pixels, l.width, l.height);
+            @memset(l.pixels, 0xff000000);
+            rasterizer.render(surface, self.commands.items[layer.start..]);
+            l.valid = true;
+            // A changed layer is a single opaque image: damage its rect.
+            self.dirty.mark(PixelRect.fromRect(layer.rect));
+        }
+        self.commands.items.len = layer.start;
+        if (l.pixels.len > 0) {
+            _ = self.appendCommand(.{ .image = .{
+                .rect = layer.rect,
+                .pixels = l.pixels,
+                .stride = l.width,
+            } });
+        }
     }
 
     /// Eased value for a widget's hover/focus animation. Call once per widget

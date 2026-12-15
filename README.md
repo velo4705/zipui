@@ -18,13 +18,14 @@ ZiPUI paints into a flat `[]u32` framebuffer with a SIMD software rasterizer and
 
 ## Status (Phase 1)
 
-- [x] Software rasterizer: clipped solid fills, alpha blending, anti-aliased SDF rounded rectangles with borders, gradient fills (linear + radial), soft SDF drop shadows, anti-aliased text
+- [x] Software rasterizer: clipped solid fills, alpha blending, anti-aliased SDF rounded rectangles with borders, gradient fills (linear + radial), multi-lobe SDF drop shadows with top rim lights, LCD subpixel text
 - [x] Dirty-rectangle tracking with merging, clipping and bounded coalescing
 - [x] Immediate-mode layout: `ui.row().padding(16).gap(8)`, columns, cards with auto height
 - [x] Widget helpers: text, formatted text, button (4 variants, hover/press/click), single-line text input, badge, separator, spacer
 - [x] Native X11 window + `PutImage` blitting, pure Zig, no libX11
-- [x] Event-driven loop that blocks in `poll` (0% idle CPU)
+- [x] Event-driven loop that blocks in `poll` (0% idle CPU), with a short tick only while hover/focus animations run
 - [x] Per-frame arena reset with `.retain_capacity`
+- [x] Pair kerning and eased 120-140 ms hover transitions that damage only the animated rectangle
 - [x] Offscreen backend for CI/screenshots
 - [x] Style gallery demo (`zig build run-gallery`) with **7 themes** and live switching
 - [x] Calculator sample (`zig build run-calc`) with a tested expression evaluator
@@ -35,11 +36,11 @@ Measured on the development machine with `ReleaseSmall`:
 
 | Metric | example_basic | example_gallery (1200x900) |
 | --- | --- | --- |
-| Binary size | **290 KiB** | **309 KiB** (statically linked, stripped) |
-| Resident memory | **~2.2 MiB** | **~5.1 MiB** (4.3 MiB is the framebuffer) |
+| Binary size | **535 KiB** | **557 KiB** (statically linked, stripped) |
+| Resident memory | **~2.4 MiB** | **~9.5 MiB** (4.3 MiB framebuffer + 4.3 MiB cached background layer) |
 | Idle CPU | **0 ticks over 3 s** | **0 ticks over 3 s** (sleeping in `poll`) |
 
-The calculator (420x600) comes in at **327 KiB** and **~1.9 MiB RSS**, also with 0 idle CPU ticks.
+The calculator (420x600) comes in at **571 KiB** and **~2.0 MiB RSS**, also with 0 idle CPU ticks.
 
 ## Build and run
 
@@ -128,7 +129,8 @@ The command list, layout stack and widget-state table are fixed or capacity-reta
 - Opaque fills: 8 pixels at a time as `@Vector(8, u32)` stores with scalar head/tail handling.
 - Rounded rectangles: the rounded-box SDF is evaluated 8 pixel centers at a time with `@Vector(8, f32)` math (`@sqrt`, `@abs`, `@max`, `@min`); the resulting analytic coverage drives the AA blend, with optional vertical gradient fill, border and blurred drop shadow.
 - Gradients: vertical two-stop linear fills reuse the SIMD span path; radial glows vectorize the distance field 8 pixels at a time.
-- Text: an embedded multi-resolution (16/32/48 px) grayscale glyph atlas, blended with the text color and sampled from the nearest raster for the requested scale.
+- Text: an embedded multi-resolution (16/32/48 px) LCD-subpixel glyph atlas with pair kerning, sampled from the nearest native raster for the requested scale and blended per channel.
+- Gradients: ordered 4x4 Bayer dithering before quantization removes banding from the subtle dark-mode fills.
 
 ## Platform layer
 
@@ -139,7 +141,7 @@ Phase 1 targets Linux/X11. `src/platform/x11.zig` implements the protocol subset
 ## Known Phase 1 limitations
 
 - Layout is single-pass and intrinsic sizing is limited: containers auto-size along their main axis; the cross axis shrinks to content only for start/stretch alignment (centered children are positioned against the provisional extent).
-- Text uses a multi-resolution Noto Sans atlas (see `third_party/Noto-OFL.txt`): no runtime font files, glyph cache or shaping yet.
+- Text uses a multi-resolution Noto Sans LCD atlas (see `third_party/Noto-OFL.txt`): no runtime font files, glyph cache or shaping yet. Subpixel order is assumed RGB.
 - Text input is single-line ASCII: no selection, clipboard, or IME yet. No scrolling or resize hints beyond what the WM does.
 - Horizontal linear gradients rasterize one column at a time (the vertical path is the SIMD fast path).
 - X11 only; no Wayland yet.
