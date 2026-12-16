@@ -63,6 +63,9 @@ pub const App = struct {
     }
 
     pub fn run(self: *App, frame_fn: FrameFn, userdata: ?*anyopaque) !void {
+        // Widgets reach the platform clipboard through the context; the
+        // pointer is only stable while `run` is on the stack.
+        self.ctx.clipboard = .{ .ptr = self, .vtable = &clipboard_vtable };
         self.ctx.invalidateAll();
         var timeout_ms: i32 = -1;
         while (true) {
@@ -94,9 +97,7 @@ pub const App = struct {
 
                 if (!self.ctx.dirty.isEmpty()) {
                     const surface = rasterizer.Surface.init(self.pixels, self.width, self.height);
-                    for (self.ctx.dirty.items()) |region| {
-                        rasterizer.renderRegion(surface, commands, region);
-                    }
+                    rasterizer.renderRegions(surface, commands, self.ctx.dirty.items(), 0);
                     try self.window.present(self.pixels, self.width, self.ctx.dirty.items());
                 }
 
@@ -122,10 +123,10 @@ pub const App = struct {
                 };
             },
             .expose => |rect| self.ctx.invalidate(rect),
-            .key_down => |key| {
+            .key_down => |kev| {
                 self.ctx.input.apply(ev);
                 // Escape is a universal "leave" affordance in the demo app.
-                if (std.meta.activeTag(key) == .escape) return false;
+                if (std.meta.activeTag(kev.key) == .escape) return false;
             },
             // Input edges are consumed by the next frame build.
             .mouse_move, .mouse_leave, .mouse_down, .mouse_up, .scroll, .key_up => self.ctx.input.apply(ev),
@@ -173,6 +174,21 @@ pub const App = struct {
         }
     }
 };
+
+const clipboard_vtable = context_mod.Clipboard.VTable{
+    .read = clipboardRead,
+    .write = clipboardWrite,
+};
+
+fn clipboardRead(ptr: *anyopaque, buf: []u8) []const u8 {
+    const self: *App = @ptrCast(@alignCast(ptr));
+    return self.window.clipboardRead(buf);
+}
+
+fn clipboardWrite(ptr: *anyopaque, text: []const u8) void {
+    const self: *App = @ptrCast(@alignCast(ptr));
+    self.window.clipboardWrite(text);
+}
 
 const RedrawProbe = struct {
     calls: usize = 0,

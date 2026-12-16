@@ -46,4 +46,12 @@ pub const Window = struct {
     }
 
     pub fn present(_: *Window, _: []const u32, _: u32, _: []const geometry.PixelRect) !void {}
+
+    /// The headless backend has no clipboard; paste reads as empty and copy
+    /// is a no-op, which keeps widgets testable without a display.
+    pub fn clipboardRead(_: *Window, _: []u8) []const u8 {
+        return "";
+    }
+
+    pub fn clipboardWrite(_: *Window, _: []const u8) void {}
 };

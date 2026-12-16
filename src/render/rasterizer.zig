@@ -96,6 +96,132 @@ pub fn renderRegion(surface: Surface, commands: []const DrawCommand, region: Pix
     }
 }
 
+/// Below this many damaged pixels, thread startup costs more than the
+/// rasterization it would parallelize, so the calling thread renders serially.
+/// A 1200x900 full redraw (~1M px) takes ~0.3 ms serially, less than the
+/// ~0.6 ms of spawn/join for 8 workers; 4K (~8M px) is memory-bound and wins.
+const parallel_min_pixels: usize = 2 * 1024 * 1024;
+/// Bands thinner than this rarely pay for themselves: text rows share the
+/// same glyph cache, and very thin bands just add scheduling overhead.
+const min_band_rows: i32 = 16;
+/// Hard cap on bands per call, so an 8K full redraw cannot spawn hundreds of
+/// threads. Matches the fixed-size band buffer below.
+const max_bands: usize = 64;
+/// Default worker cap when `threads == 0`. Rasterization is memory-bound, and
+/// past ~8 streams the extra workers mostly add spawn/join cost: on a 14-core
+/// machine 8 bands beat 14 by ~25% on a full 4K redraw. Callers that know
+/// better can pass an explicit count.
+const default_max_threads: usize = 8;
+
+/// The worker count `renderRegions(..., 0)` would use on this machine.
+pub fn defaultThreadCount() usize {
+    return @min(std.Thread.getCpuCount() catch 1, default_max_threads);
+}
+
+const BandWorker = struct {
+    surface: Surface,
+    commands: []const DrawCommand,
+    bands: []const PixelRect,
+    next: *std.atomic.Value(usize),
+
+    fn run(self: *const BandWorker) void {
+        while (true) {
+            const i = self.next.fetchAdd(1, .monotonic);
+            if (i >= self.bands.len) return;
+            renderRegion(self.surface, self.commands, self.bands[i]);
+        }
+    }
+};
+
+/// Renders several dirty regions, splitting large totals into horizontal
+/// bands across up to `threads` OS threads (0 = one per CPU). Bands are
+/// disjoint rows, so they write disjoint pixels and need no locking; each
+/// band replays the whole command list, exactly like a dirty region.
+///
+/// Regions must not overlap (the damage tracker merges them); overlapping
+/// regions would be a data race here just as they would double-blend in the
+/// serial path.
+pub fn renderRegions(
+    surface: Surface,
+    commands: []const DrawCommand,
+    regions: []const PixelRect,
+    threads: usize,
+) void {
+    renderRegionsThreshold(surface, commands, regions, threads, parallel_min_pixels);
+}
+
+fn renderRegionsThreshold(
+    surface: Surface,
+    commands: []const DrawCommand,
+    regions: []const PixelRect,
+    threads: usize,
+    min_pixels: usize,
+) void {
+    if (regions.len == 0) return;
+
+    const bounds = surface.bounds();
+    var total_px: usize = 0;
+    var total_rows: usize = 0;
+    for (regions) |region| {
+        const r = region.intersect(bounds);
+        if (r.isEmpty()) continue;
+        total_px += @as(usize, @intCast(r.w)) * @as(usize, @intCast(r.h));
+        total_rows += @intCast(r.h);
+    }
+    if (total_px == 0) return;
+
+    const requested = if (threads == 0) defaultThreadCount() else threads;
+    if (requested <= 1 or total_px < min_pixels) {
+        for (regions) |region| renderRegion(surface, commands, region);
+        return;
+    }
+
+    // Aim for one band per worker, but keep bands at least min_band_rows tall.
+    const max_by_rows: usize = @intCast(@max(1, total_rows / @as(usize, @intCast(min_band_rows))));
+    const target = @min(@min(requested, max_bands), max_by_rows);
+    var bands_buf: [max_bands]PixelRect = undefined;
+    var band_count: usize = 0;
+    if (target > 1) {
+        const band_rows: i32 = @intCast((total_rows + target - 1) / target);
+        for (regions) |region| {
+            const r = region.intersect(bounds);
+            if (r.isEmpty()) continue;
+            var y = r.y;
+            while (y < r.bottom() and band_count < max_bands) : (y += band_rows) {
+                bands_buf[band_count] = .{
+                    .x = r.x,
+                    .y = y,
+                    .w = r.w,
+                    .h = @min(band_rows, r.bottom() - y),
+                };
+                band_count += 1;
+            }
+        }
+    }
+    if (band_count <= 1) {
+        for (regions) |region| renderRegion(surface, commands, region);
+        return;
+    }
+
+    var next = std.atomic.Value(usize).init(0);
+    const worker = BandWorker{
+        .surface = surface,
+        .commands = commands,
+        .bands = bands_buf[0..band_count],
+        .next = &next,
+    };
+
+    var spawned: [max_bands]std.Thread = undefined;
+    var spawned_count: usize = 0;
+    while (spawned_count < band_count - 1) : (spawned_count += 1) {
+        spawned[spawned_count] = std.Thread.spawn(.{}, BandWorker.run, .{&worker}) catch break;
+    }
+    // The calling thread pulls its share instead of idling, and also covers
+    // bands left over if spawning failed.
+    BandWorker.run(&worker);
+    for (spawned[0..spawned_count]) |t| t.join();
+}
+
 /// Copies a cached layer into the surface. Layers are opaque, so this is a
 /// per-row memcpy (the same shape as a `PutImage`).
 fn blitImage(surface: Surface, cmd: draw.ImageCommand, clip: PixelRect) void {
@@ -812,4 +938,31 @@ test "LCD coverage varies per channel at glyph edges" {
         if (@max(ri, @max(gi, bi)) - @min(ri, @min(gi, bi)) > 6) fringed = true;
     }
     try std.testing.expect(fringed);
+}
+
+test "banded parallel rendering matches the serial result pixel for pixel" {
+    var px_serial: [200 * 300]u32 = undefined;
+    var px_parallel: [200 * 300]u32 = undefined;
+    const a = testSurface(&px_serial, 200, 300);
+    const b = testSurface(&px_parallel, 200, 300);
+    const commands = [_]DrawCommand{
+        .{ .rect = .{ .rect = Rect.init(0, 0, 200, 300), .color = Color.hex(0x203040) } },
+        .{ .rounded_rect_sdf = .{
+            .rect = Rect.init(10, 10, 120, 80),
+            .radius = 12,
+            .fill = Color.rgba(200, 40, 40, 90),
+            .shadow = .{ .offset = .{ .x = 0, .y = 6 }, .blur = 12, .color = Color.rgba(0, 0, 0, 160) },
+        } },
+        .{ .text = .{ .pos = .{ .x = 8, .y = 30 }, .text = "parallel bands", .color = Color.white, .scale = 2 } },
+        .{ .linear_gradient = .{
+            .rect = Rect.init(0, 150, 200, 100),
+            .from = Color.hex(0xffffff),
+            .to = Color.hex(0x000000),
+        } },
+    };
+    const region = PixelRect{ .x = 0, .y = 0, .w = 200, .h = 300 };
+    renderRegion(a, &commands, region);
+    // Zero threshold forces the banded path even on this small surface.
+    renderRegionsThreshold(b, &commands, &.{region}, 4, 0);
+    try std.testing.expectEqualSlices(u32, &px_serial, &px_parallel);
 }

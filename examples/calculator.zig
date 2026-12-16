@@ -222,8 +222,8 @@ fn draw(ui: *zipui.Context, userdata: ?*anyopaque) void {
     ui.linearGradient(vp, t.background, zipui.Color.lerp(t.background, t.accent, 0.05));
 
     // Keyboard: digits, operators, Enter (=), Backspace, Escape (clear).
-    for (ui.input.keys()) |key| {
-        switch (key) {
+    for (ui.input.keys()) |kev| {
+        switch (kev.key) {
             .char => |c| {
                 if (std.ascii.isDigit(c) or std.mem.indexOfScalar(u8, ".+-*/()", c) != null) {
                     calc.pushToken(&.{c});

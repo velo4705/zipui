@@ -21,6 +21,7 @@ const geometry = @import("geometry.zig");
 const color_mod = @import("color.zig");
 const draw = @import("draw.zig");
 const input_mod = @import("input.zig");
+const clipboard_mod = @import("clipboard.zig");
 const font = @import("render/font.zig");
 const dirty_mod = @import("render/dirty.zig");
 const rasterizer = @import("render/rasterizer.zig");
@@ -38,6 +39,9 @@ pub const GradientAxis = draw.GradientAxis;
 pub const DrawCommand = draw.DrawCommand;
 pub const InputState = input_mod.InputState;
 pub const DirtyRectTracker = dirty_mod.DirtyRectTracker;
+pub const Clipboard = clipboard_mod.Clipboard;
+pub const KeyEvent = input_mod.KeyEvent;
+pub const Modifiers = input_mod.Modifiers;
 
 pub const Axis = enum { row, column };
 pub const Align = enum { start, center, end, stretch };
@@ -177,11 +181,93 @@ const Animation = struct {
 };
 
 /// Per-text-field edit state. The text itself lives in the caller's buffer;
-/// only the caret has to survive between frames.
+/// only the caret and selection anchor have to survive between frames.
 const TextCursor = struct {
     id: u64 = 0,
     cursor: usize = 0,
+    /// Fixed end of the selection. Null means no selection; equal to `cursor`
+    /// is treated as none.
+    anchor: ?usize = null,
+
+    fn selection(self: TextCursor, len: usize) ?TextSelection {
+        const a = self.anchor orelse return null;
+        const lo = @min(a, self.cursor);
+        const hi = @min(@max(a, self.cursor), len);
+        if (lo >= hi) return null;
+        return .{ .start = lo, .end = hi };
+    }
 };
+
+const TextSelection = struct {
+    start: usize,
+    end: usize,
+};
+
+/// Removes `start..end` from a length-prefixed buffer, returning the new len.
+fn deleteRange(buf: []u8, len: usize, start: usize, end: usize) usize {
+    const s = @min(start, len);
+    const e = @min(end, len);
+    if (e <= s) return len;
+    std.mem.copyForwards(u8, buf[s .. len - (e - s)], buf[e..len]);
+    return len - (e - s);
+}
+
+/// Replaces the current selection (or inserts at the caret) with `insert`,
+/// updating the caret and clearing the anchor. Returns the new len.
+fn replaceSelection(buf: []u8, len: usize, slot: *TextCursor, insert: []const u8) usize {
+    var start = slot.cursor;
+    var end = slot.cursor;
+    if (slot.selection(len)) |sel| {
+        start = sel.start;
+        end = sel.end;
+    }
+    const room = buf.len - (len - (end - start));
+    const n = @min(insert.len, room);
+    const tail = len - end;
+    std.mem.copyBackwards(u8, buf[start + n ..][0..tail], buf[end..][0..tail]);
+    @memcpy(buf[start..][0..n], insert[0..n]);
+    slot.cursor = start + n;
+    slot.anchor = null;
+    return len - (end - start) + n;
+}
+
+/// Nearest caret boundary for a pointer at `x` (in text-local pixels).
+fn indexForX(text: []const u8, x: f32) usize {
+    if (x <= 0) return 0;
+    var best: usize = 0;
+    var best_d: f32 = x;
+    var i: usize = 1;
+    while (i <= text.len) : (i += 1) {
+        const d = @abs(font.measure(text[0..i], 1).w - x);
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+/// Normalizes clipboard text for a single-line field: newlines and tabs become
+/// spaces, other control bytes are dropped. Writes over `buf` in place (the
+/// write index never passes the read index) and returns the kept prefix.
+fn sanitizePaste(buf: []u8, text: []const u8) []const u8 {
+    var n: usize = 0;
+    for (text) |c| {
+        const out: ?u8 = if (c == '\n' or c == '\r' or c == '\t')
+            ' '
+        else if (c >= 0x20 and c != 0x7f)
+            c
+        else
+            null;
+        if (out) |o| {
+            if (n < buf.len) {
+                buf[n] = o;
+                n += 1;
+            }
+        }
+    }
+    return buf[0..n];
+}
 
 /// A handle to a started layout scope. Builder methods mutate the scope in
 /// place and return it again, enabling `ui.row().padding(8).gap(4)`.
@@ -284,6 +370,8 @@ pub const Context = struct {
     focused_id: ?u64 = null,
     click_consumed: bool = false,
     text_cursors: [64]TextCursor = std.mem.zeroes([64]TextCursor),
+    /// Optional platform clipboard, wired by the app driver.
+    clipboard: ?Clipboard = null,
     /// Monotonic frame time in milliseconds, set by the app driver.
     frame_time_ms: f64 = 0,
     animations: [max_animations]Animation = std.mem.zeroes([max_animations]Animation),
@@ -932,44 +1020,115 @@ pub const Context = struct {
         const hovered = rect.contains(self.input.mouse);
         const was_focused = self.focused_id != null and self.focused_id.? == id;
 
+        var len = @min(opts.length.*, opts.buffer.len);
+        opts.length.* = len;
+        const slot = self.cursorSlot(id);
+        slot.cursor = @min(slot.cursor, len);
+        if (slot.anchor) |a| {
+            if (a > len) slot.anchor = len;
+        }
+
+        const text_y = rect.y + (rect.h - @as(f32, @floatFromInt(font.line_height))) / 2;
+        const inner = Rect{
+            .x = rect.x + opts.left_pad,
+            .y = text_y,
+            .w = @max(0, rect.w - opts.left_pad - opts.right_pad),
+            .h = @floatFromInt(font.line_height),
+        };
+
         if (self.input.pressed) {
             if (hovered) {
                 if (self.claimClick()) {
                     self.focused_id = id;
-                    const slot = self.cursorSlot(id);
-                    slot.cursor = @min(opts.length.*, opts.buffer.len);
+                    const caret = indexForX(opts.buffer[0..len], self.input.mouse.x - inner.x);
+                    slot.cursor = caret;
+                    slot.anchor = caret;
                 }
             } else if (was_focused) {
                 self.focused_id = null;
             }
         }
+        const focused = self.focused_id != null and self.focused_id.? == id;
+        // Drag-select: while the button is held inside the field, the anchor
+        // stays put and the caret follows the pointer.
+        if (self.input.mouse_down and hovered and focused) {
+            slot.cursor = indexForX(opts.buffer[0..len], self.input.mouse.x - inner.x);
+        }
 
-        var len = @min(opts.length.*, opts.buffer.len);
-        opts.length.* = len;
-        const slot = self.cursorSlot(id);
-        slot.cursor = @min(slot.cursor, len);
         var changed = false;
         var submitted = false;
 
-        const focused = self.focused_id != null and self.focused_id.? == id;
         if (focused) {
-            for (self.input.keys()) |key| {
-                switch (key) {
-                    .char => |c| if (len < opts.buffer.len) {
-                        std.mem.copyBackwards(u8, opts.buffer[slot.cursor + 1 .. len + 1], opts.buffer[slot.cursor..len]);
-                        opts.buffer[slot.cursor] = c;
-                        len += 1;
-                        slot.cursor += 1;
-                        changed = true;
+            for (self.input.keys()) |kev| {
+                const mods = kev.mods;
+                switch (kev.key) {
+                    .char => |c| {
+                        if (mods.ctrl) {
+                            switch (std.ascii.toLower(c)) {
+                                'a' => {
+                                    slot.anchor = 0;
+                                    slot.cursor = len;
+                                },
+                                'c' => if (slot.selection(len)) |sel| self.clipboardWrite(opts.buffer[sel.start..sel.end]),
+                                'x' => if (slot.selection(len)) |sel| {
+                                    self.clipboardWrite(opts.buffer[sel.start..sel.end]);
+                                    len = deleteRange(opts.buffer, len, sel.start, sel.end);
+                                    slot.cursor = sel.start;
+                                    slot.anchor = null;
+                                    changed = true;
+                                },
+                                'v' => {
+                                    var paste_buf: [1024]u8 = undefined;
+                                    const raw = self.clipboardRead(&paste_buf);
+                                    const pasted = sanitizePaste(&paste_buf, raw);
+                                    if (pasted.len > 0) {
+                                        len = replaceSelection(opts.buffer, len, slot, pasted);
+                                        changed = true;
+                                    }
+                                },
+                                else => {},
+                            }
+                        } else if (len < opts.buffer.len or slot.selection(len) != null) {
+                            len = replaceSelection(opts.buffer, len, slot, &.{c});
+                            changed = true;
+                        }
+                        opts.length.* = len;
                     },
-                    .backspace => if (slot.cursor > 0) {
-                        std.mem.copyForwards(u8, opts.buffer[slot.cursor - 1 .. len - 1], opts.buffer[slot.cursor..len]);
-                        len -= 1;
-                        slot.cursor -= 1;
-                        changed = true;
+                    .backspace => {
+                        if (slot.selection(len)) |sel| {
+                            len = deleteRange(opts.buffer, len, sel.start, sel.end);
+                            slot.cursor = sel.start;
+                            slot.anchor = null;
+                            changed = true;
+                        } else if (slot.cursor > 0) {
+                            len = deleteRange(opts.buffer, len, slot.cursor - 1, slot.cursor);
+                            slot.cursor -= 1;
+                            changed = true;
+                        }
+                        opts.length.* = len;
                     },
-                    .left => slot.cursor -|= 1,
-                    .right => slot.cursor = @min(slot.cursor + 1, len),
+                    .left => {
+                        if (mods.shift) {
+                            if (slot.anchor == null) slot.anchor = slot.cursor;
+                            slot.cursor -|= 1;
+                        } else if (slot.selection(len)) |sel| {
+                            slot.cursor = sel.start;
+                            slot.anchor = null;
+                        } else {
+                            slot.cursor -|= 1;
+                        }
+                    },
+                    .right => {
+                        if (mods.shift) {
+                            if (slot.anchor == null) slot.anchor = slot.cursor;
+                            slot.cursor = @min(slot.cursor + 1, len);
+                        } else if (slot.selection(len)) |sel| {
+                            slot.cursor = sel.end;
+                            slot.anchor = null;
+                        } else {
+                            slot.cursor = @min(slot.cursor + 1, len);
+                        }
+                    },
                     .enter => {
                         submitted = true;
                         self.focused_id = null;
@@ -981,13 +1140,6 @@ pub const Context = struct {
         }
 
         const content = opts.buffer[0..len];
-        const text_y = rect.y + (rect.h - @as(f32, @floatFromInt(font.line_height))) / 2;
-        const inner = Rect{
-            .x = rect.x + opts.left_pad,
-            .y = text_y,
-            .w = @max(0, rect.w - opts.left_pad - opts.right_pad),
-            .h = @floatFromInt(font.line_height),
-        };
         const caret_x = font.measure(content[0..slot.cursor], 1).w;
         const scroll: f32 = if (focused) @max(0, caret_x - (inner.w - 2)) else 0;
 
@@ -996,12 +1148,25 @@ pub const Context = struct {
         sig.update(std.mem.asBytes(&focused));
         sig.update(std.mem.asBytes(&hovered));
         sig.update(std.mem.asBytes(&slot.cursor));
+        sig.update(std.mem.asBytes(&slot.anchor));
         sig.update(opts.placeholder);
         self.track(id, rect, sig.final());
 
         const border_color = if (focused) t.accent else if (hovered) t.text_muted else t.border;
         self.roundedRect(rect, 9, t.surface_high, .{ .width = 1, .color = border_color });
         self.pushClip(inner);
+        if (focused) {
+            if (slot.selection(len)) |sel| {
+                const x0 = font.measure(content[0..sel.start], 1).w;
+                const x1 = font.measure(content[0..sel.end], 1).w;
+                self.fill(.{
+                    .x = inner.x + x0 - scroll,
+                    .y = text_y,
+                    .w = x1 - x0,
+                    .h = @floatFromInt(font.line_height),
+                }, t.accent.withAlpha(60));
+            }
+        }
         if (len == 0) {
             self.textAt(.{ .x = inner.x - scroll, .y = text_y }, opts.placeholder, .{ .color = t.text_muted });
         } else {
@@ -1018,6 +1183,15 @@ pub const Context = struct {
         self.popClip();
 
         return .{ .rect = rect, .focused = focused, .changed = changed, .submitted = submitted };
+    }
+
+    fn clipboardWrite(self: *Context, value: []const u8) void {
+        if (self.clipboard) |cb| cb.write(value);
+    }
+
+    fn clipboardRead(self: *Context, buf: []u8) []const u8 {
+        const cb = self.clipboard orelse return "";
+        return cb.read(buf);
     }
 
     /// Small pill label. Allocates layout space like any other widget.
@@ -1290,8 +1464,8 @@ test "text input focuses, edits and submits" {
     @memcpy(buf[0..4], "hell");
     var len: usize = 4;
 
-    // Click into the field.
-    ctx.input.apply(.{ .mouse_down = .{ .pos = .{ .x = 5, .y = 5 }, .button = .left } });
+    // Click into the field, near the end of the text.
+    ctx.input.apply(.{ .mouse_down = .{ .pos = .{ .x = 60, .y = 5 }, .button = .left } });
     ctx.beginFrame();
     const r1 = ctx.textInput(.{ .id = 500, .buffer = &buf, .length = &len, .placeholder = "name" });
     _ = try ctx.endFrame();
@@ -1299,7 +1473,7 @@ test "text input focuses, edits and submits" {
     try std.testing.expect(r1.focused);
 
     // Type "o", then backspace, then submit.
-    ctx.input.apply(.{ .key_down = .{ .char = 'o' } });
+    ctx.input.apply(.{ .key_down = .{ .key = .{ .char = 'o' } } });
     ctx.beginFrame();
     const r2 = ctx.textInput(.{ .id = 500, .buffer = &buf, .length = &len, .placeholder = "name" });
     _ = try ctx.endFrame();
@@ -1307,19 +1481,100 @@ test "text input focuses, edits and submits" {
     try std.testing.expect(r2.changed);
     try std.testing.expectEqualStrings("hello", buf[0..len]);
 
-    ctx.input.apply(.{ .key_down = .backspace });
+    ctx.input.apply(.{ .key_down = .{ .key = .backspace } });
     ctx.beginFrame();
     _ = ctx.textInput(.{ .id = 500, .buffer = &buf, .length = &len, .placeholder = "name" });
     _ = try ctx.endFrame();
     ctx.finishFrame();
     try std.testing.expectEqualStrings("hell", buf[0..len]);
 
-    ctx.input.apply(.{ .key_down = .enter });
+    ctx.input.apply(.{ .key_down = .{ .key = .enter } });
     ctx.beginFrame();
     const r3 = ctx.textInput(.{ .id = 500, .buffer = &buf, .length = &len, .placeholder = "name" });
     _ = try ctx.endFrame();
     ctx.finishFrame();
     try std.testing.expect(r3.submitted);
+}
+
+const MockClipboard = struct {
+    data: [64]u8 = undefined,
+    len: usize = 0,
+
+    const vtable = Clipboard.VTable{ .read = read, .write = write };
+
+    fn interface(self: *MockClipboard) Clipboard {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    fn read(ptr: *anyopaque, buf: []u8) []const u8 {
+        const self: *MockClipboard = @ptrCast(@alignCast(ptr));
+        const n = @min(self.len, buf.len);
+        @memcpy(buf[0..n], self.data[0..n]);
+        return buf[0..n];
+    }
+
+    fn write(ptr: *anyopaque, text: []const u8) void {
+        const self: *MockClipboard = @ptrCast(@alignCast(ptr));
+        const n = @min(text.len, self.data.len);
+        @memcpy(self.data[0..n], text[0..n]);
+        self.len = n;
+    }
+};
+
+test "text input selects, copies, cuts and pastes" {
+    var ctx = try testContext(.{ .width = 220, .height = 100 });
+    defer ctx.deinit();
+    var clip = MockClipboard{};
+    ctx.clipboard = clip.interface();
+
+    var buf: [16]u8 = undefined;
+    @memcpy(buf[0..5], "hello");
+    var len: usize = 5;
+
+    // Focus with a click at the end of the text.
+    ctx.input.apply(.{ .mouse_down = .{ .pos = .{ .x = 100, .y = 5 }, .button = .left } });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 600, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    ctx.input.apply(.{ .mouse_up = .{ .pos = .{ .x = 100, .y = 5 }, .button = .left } });
+
+    // Shift+left twice selects "lo"; Ctrl+C puts it on the clipboard.
+    ctx.input.apply(.{ .key_down = .{ .key = .left, .mods = .{ .shift = true } } });
+    ctx.input.apply(.{ .key_down = .{ .key = .left, .mods = .{ .shift = true } } });
+    ctx.input.apply(.{ .key_down = .{ .key = .{ .char = 'c' }, .mods = .{ .ctrl = true } } });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 600, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expectEqualStrings("lo", clip.data[0..clip.len]);
+
+    // Backspace deletes the selection.
+    ctx.input.apply(.{ .key_down = .{ .key = .backspace } });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 600, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expectEqualStrings("hel", buf[0..len]);
+
+    // Ctrl+V pastes it back at the caret.
+    ctx.input.apply(.{ .key_down = .{ .key = .{ .char = 'v' }, .mods = .{ .ctrl = true } } });
+    ctx.beginFrame();
+    const pasted = ctx.textInput(.{ .id = 600, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expect(pasted.changed);
+    try std.testing.expectEqualStrings("hello", buf[0..len]);
+
+    // Ctrl+A + Ctrl+X empties the field and fills the clipboard.
+    ctx.input.apply(.{ .key_down = .{ .key = .{ .char = 'a' }, .mods = .{ .ctrl = true } } });
+    ctx.input.apply(.{ .key_down = .{ .key = .{ .char = 'x' }, .mods = .{ .ctrl = true } } });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 600, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expectEqual(@as(usize, 0), len);
+    try std.testing.expectEqualStrings("hello", clip.data[0..clip.len]);
 }
 
 test "text input blurs on an outside click" {

@@ -20,17 +20,19 @@ ZiPUI paints into a flat `[]u32` framebuffer with a SIMD software rasterizer and
 
 - [x] Software rasterizer: clipped solid fills, alpha blending, anti-aliased SDF rounded rectangles with borders, gradient fills (linear + radial), multi-lobe SDF drop shadows with top rim lights, LCD subpixel text
 - [x] Dirty-rectangle tracking with merging, clipping and bounded coalescing
+- [x] Parallel dirty-region rasterization: large regions split into horizontal bands across OS threads (4K full redraw p50 **4.7 ms** vs 10.1 ms serial)
 - [x] Immediate-mode layout: `ui.row().padding(16).gap(8)`, columns, cards with auto height
 - [x] Widget helpers: text, formatted text, button (4 variants, hover/press/click), single-line text input, badge, separator, spacer
 - [x] Native X11 window + `PutImage` blitting, pure Zig, no libX11
 - [x] Event-driven loop that blocks in `poll` (0% idle CPU), with a short tick only while hover/focus animations run
 - [x] Per-frame arena reset with `.retain_capacity`
 - [x] Pair kerning and eased 120-140 ms hover transitions that damage only the animated rectangle
+- [x] Text selection (shift+arrows, drag), Ctrl+A/C/X/V through an optional platform clipboard, X11 `CLIPBOARD` selection ownership
 - [x] Offscreen backend for CI/screenshots
 - [x] Style gallery demo (`zig build run-gallery`) with **7 themes** and live switching
 - [x] Calculator sample (`zig build run-calc`) with a tested expression evaluator
 - [ ] Wayland / Win32 / Cocoa backends
-- [ ] Glyph cache, text shaping, scrolling, text input
+- [ ] Glyph cache, text shaping, scrolling, IME, accessibility
 
 Measured on the development machine with `ReleaseSmall`:
 
@@ -61,11 +63,17 @@ Measured in `ReleaseFast` on this machine (`bench/stress_endurance.csv`,
 | Torture case | Result |
 | --- | --- |
 | 100,000 rows, visible at 1200x900 | ~34 rows evaluated, 400 KiB match index |
-| RSS over 100,000 frames | **5.3-5.8 MiB, drift -0.5 MiB** (min-max) |
-| Scroll frame | **p50 0.20 ms, p99 2.66 ms** |
-| Typing + 100k-row filter | **p50 9.41 ms, p99 20.35 ms** (filter scan alone ~10.8 ms) |
-| Theme switch / resize | **p50 0.35 ms, p99 2.91 ms** |
-| 4K (3840x2160) full redraw | **p50 10.08 ms, p99 20.22 ms, 33.4 MiB RSS** |
+| RSS over 100,000 frames | **5.8 MiB flat, drift 0.0 MiB** (min-max) |
+| Scroll frame | **p50 0.40 ms, p99 2.68 ms** |
+| Typing + 100k-row filter | **p50 18.7 ms, p99 20.2 ms** (filter scan alone ~15.9 ms) |
+| Theme switch / resize | **p50 0.70 ms, p99 2.91 ms** |
+| 4K (3840x2160) full redraw | **p50 4.71 ms, p99 7.27 ms, 33.4 MiB RSS** (8 raster threads) |
+
+Dirty regions larger than 2M pixels are split into horizontal bands across up to 8
+OS threads (`ZIPUI_THREADS=1` forces the serial path in the harness); band writes are
+disjoint rows, so no locking is needed and output is pixel-identical to serial.
+Frame times move run to run on shared hardware - the filter scan has measured
+10-16 ms and the 4K redraw 4.7-6.2 ms - but RSS is flat across every run.
 
 The UI pass stays sub-millisecond; the synchronous full-text scan of 100k rows is
 what dominates typing frames. An index or a worker thread is the app's next move,

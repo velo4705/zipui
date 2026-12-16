@@ -115,8 +115,8 @@ fn draw(ui: *zipui.Context, stress: *Stress, interactive: bool) void {
 
     if (interactive) {
         var dy: f32 = ui.input.scroll.y * row_height * 3;
-        for (ui.input.keys()) |key| {
-            switch (key) {
+        for (ui.input.keys()) |kev| {
+            switch (kev.key) {
                 .down => dy += row_height,
                 .up => dy -= row_height,
                 else => {},
@@ -309,6 +309,12 @@ fn runHarness(init: std.process.Init, width: u32, height: u32, frames: usize, fu
     try out.print("config,width,{d},px\n", .{width});
     try out.print("config,height,{d},px\n", .{height});
     try out.print("config,frames,{d},frames\n", .{frames});
+    // 0 = auto (one band per CPU); ZIPUI_THREADS=1 forces the serial path.
+    const threads: usize = if (init.environ_map.get("ZIPUI_THREADS")) |s|
+        std.fmt.parseInt(usize, s, 10) catch 0
+    else
+        0;
+    try out.print("config,threads,{d},threads\n", .{if (threads == 0) zipui.rasterizer.defaultThreadCount() else threads});
 
     var hists = [_]Hist{ .{}, .{}, .{} };
     var filter_ns: u64 = 0;
@@ -356,7 +362,7 @@ fn runHarness(init: std.process.Init, width: u32, height: u32, frames: usize, fu
         ctx.beginFrame();
         draw(&ctx, &stress, false);
         const cmds = try ctx.endFrame();
-        for (ctx.dirty.items()) |region| zipui.rasterizer.renderRegion(surface, cmds, region);
+        zipui.rasterizer.renderRegions(surface, cmds, ctx.dirty.items(), threads);
         ctx.finishFrame();
         const t1 = Io.Timestamp.now(io, .awake);
         const ms = @as(f64, @floatFromInt(t1.nanoseconds - t0.nanoseconds)) / std.time.ns_per_ms;

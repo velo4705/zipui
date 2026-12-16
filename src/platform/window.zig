@@ -110,6 +110,22 @@ pub const Window = struct {
         }
     }
 
+    /// Reads the platform clipboard into `buf`, returning the used slice.
+    pub fn clipboardRead(self: *Window, buf: []u8) []const u8 {
+        return switch (self.backend) {
+            .x11 => |*w| w.clipboardRead(buf),
+            .headless => |*w| w.clipboardRead(buf),
+        };
+    }
+
+    /// Publishes `text` to the platform clipboard.
+    pub fn clipboardWrite(self: *Window, text: []const u8) void {
+        switch (self.backend) {
+            .x11 => |*w| w.clipboardWrite(text),
+            .headless => |*w| w.clipboardWrite(text),
+        }
+    }
+
     pub fn isHeadless(self: *const Window) bool {
         return std.meta.activeTag(self.backend) == .headless;
     }

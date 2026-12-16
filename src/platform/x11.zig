@@ -23,6 +23,8 @@ const event_mod = @import("event.zig");
 pub const Event = event_mod.Event;
 pub const MouseButton = event_mod.MouseButton;
 pub const Key = event_mod.Key;
+pub const KeyEvent = event_mod.KeyEvent;
+pub const Modifiers = event_mod.Modifiers;
 
 const Allocator = std.mem.Allocator;
 
@@ -31,6 +33,8 @@ const Allocator = std.mem.Allocator;
 const request_capacity = 64 * 1024;
 const write_buffer_capacity = 16 * 1024;
 const event_queue_capacity = 128;
+/// How long a synchronous CLIPBOARD paste waits for the owner to answer.
+const clipboard_timeout_ms = 250;
 
 pub const Options = struct {
     title: []const u8 = "ZiPUI",
@@ -51,6 +55,10 @@ const Atoms = struct {
     net_wm_name: u32 = 0,
     utf8_string: u32 = 0,
     string: u32 = 0,
+    clipboard: u32 = 0,
+    targets: u32 = 0,
+    /// Property used for both incoming and outgoing selection transfers.
+    selection: u32 = 0,
 };
 
 const DisplayInfo = struct {
@@ -235,6 +243,12 @@ pub const Window = struct {
     keymap: [256]u32 = std.mem.zeroes([256]u32),
     atoms: Atoms = .{},
 
+    /// Text we currently own on the CLIPBOARD selection, and how much of the
+    /// allocation is live. Served to other clients on SelectionRequest.
+    clipboard_text: []u8 = &.{},
+    clipboard_len: usize = 0,
+    owns_clipboard: bool = false,
+
     queue: [event_queue_capacity]Event = undefined,
     q_head: usize = 0,
     q_len: usize = 0,
@@ -363,6 +377,7 @@ pub const Window = struct {
         self.stream.close(self.io);
         self.gpa.free(self.req_buf);
         self.gpa.free(self.wr_buf);
+        if (self.clipboard_text.len > 0) self.gpa.free(self.clipboard_text);
         self.* = undefined;
     }
 
@@ -513,6 +528,9 @@ pub const Window = struct {
         self.atoms.net_wm_name = try self.internAtom("_NET_WM_NAME");
         self.atoms.utf8_string = try self.internAtom("UTF8_STRING");
         self.atoms.string = try self.internAtom("STRING");
+        self.atoms.clipboard = try self.internAtom("CLIPBOARD");
+        self.atoms.targets = try self.internAtom("TARGETS");
+        self.atoms.selection = try self.internAtom("_ZIPUI_SELECTION");
 
         try self.changeProperty8(self.atoms.wm_name, self.atoms.string, title);
         try self.changeProperty8(self.atoms.net_wm_name, self.atoms.utf8_string, title);
@@ -562,6 +580,171 @@ pub const Window = struct {
         try self.writer.interface.flush();
     }
 
+    // -- clipboard (CLIPBOARD selection) ------------------------------------
+
+    /// Stores `text` and takes ownership of the CLIPBOARD selection, so other
+    /// clients can request it from us while we keep running.
+    pub fn clipboardWrite(self: *Window, text: []const u8) void {
+        if (self.clipboard_text.len < text.len) {
+            const grown = self.gpa.alloc(u8, @max(text.len, 256)) catch return;
+            if (self.clipboard_text.len > 0) self.gpa.free(self.clipboard_text);
+            self.clipboard_text = grown;
+        }
+        @memcpy(self.clipboard_text[0..text.len], text);
+        self.clipboard_len = text.len;
+
+        self.begin(22, 0); // SetSelectionOwner
+        self.putU32(self.wid);
+        self.putU32(self.atoms.clipboard);
+        self.putU32(0); // CurrentTime
+        self.finish() catch return;
+        self.writer.interface.flush() catch return;
+        self.owns_clipboard = true;
+    }
+
+    /// Synchronously fetches the CLIPBOARD text into `buf` and returns the
+    /// used slice (empty when there is no owner or the target is unsupported).
+    /// Events that arrive meanwhile are queued for the normal loop, so a
+    /// paste never drops input.
+    pub fn clipboardRead(self: *Window, buf: []u8) []const u8 {
+        if (buf.len == 0 or self.atoms.clipboard == 0) return "";
+        self.begin(24, 0); // ConvertSelection
+        self.putU32(self.wid); // requestor
+        self.putU32(self.atoms.clipboard); // selection
+        self.putU32(self.atoms.utf8_string); // target
+        self.putU32(self.atoms.selection); // property
+        self.putU32(0); // CurrentTime
+        self.finish() catch return "";
+        self.writer.interface.flush() catch return "";
+
+        const start: u64 = @intCast(Io.Timestamp.now(self.io, .awake).nanoseconds);
+        const deadline = start + clipboard_timeout_ms * std.time.ns_per_ms;
+        while (true) {
+            const now: u64 = @intCast(Io.Timestamp.now(self.io, .awake).nanoseconds);
+            const remaining = deadline -| now;
+            if (remaining == 0) return "";
+            var fds = [_]posix.pollfd{.{ .fd = self.fd, .events = posix.POLL.IN, .revents = 0 }};
+            const wait_ms: i32 = @intCast(@min(remaining / std.time.ns_per_ms + 1, @as(u64, std.math.maxInt(i32))));
+            const n = posix.poll(&fds, wait_ms) catch return "";
+            if (n == 0) continue;
+            const pkt = self.readPacket() catch return "";
+            if ((pkt[0] & 0x7f) == 31 and le32(&pkt, 8) == self.wid and le32(&pkt, 12) == self.atoms.clipboard) {
+                const property = le32(&pkt, 20);
+                if (property == 0) return "";
+                return self.readProperty(property, buf);
+            }
+            self.handlePacket(pkt);
+        }
+    }
+
+    /// GetProperty (delete = true) into `buf`.
+    fn readProperty(self: *Window, property: u32, buf: []u8) []const u8 {
+        self.begin(20, 1); // GetProperty, delete
+        self.putU32(self.wid);
+        self.putU32(property);
+        self.putU32(0); // AnyPropertyType
+        self.putU32(0); // long_offset
+        self.putU32(@intCast((buf.len + 3) / 4)); // long_length
+        self.finish() catch return "";
+        const rep = self.roundTrip() catch return "";
+        const format: usize = rep[1];
+        const value_len = @as(usize, le32(&rep, 16));
+        const total = switch (format) {
+            8 => value_len,
+            16 => value_len * 2,
+            32 => value_len * 4,
+            else => 0,
+        };
+        // The value is the reply's variable-length payload; the fixed 32-byte
+        // header carries only its type and length.
+        const reply_bytes = @as(usize, le32(&rep, 4)) * 4;
+        const n = @min(@min(total, buf.len), reply_bytes);
+        readExact(self.io, self.stream, buf[0..n]) catch return "";
+        var rest = reply_bytes - n;
+        var scratch: [256]u8 = undefined;
+        while (rest > 0) {
+            const chunk = @min(rest, scratch.len);
+            readExact(self.io, self.stream, scratch[0..chunk]) catch return "";
+            rest -= chunk;
+        }
+        return buf[0..n];
+    }
+
+    /// Serves a SelectionRequest for the CLIPBOARD we own.
+    fn handleSelectionRequest(self: *Window, pkt: [32]u8) void {
+        // Layout: time(4), owner(8), requestor(12), selection(16),
+        // target(20), property(24).
+        const time = le32(&pkt, 4);
+        const requestor = le32(&pkt, 12);
+        const selection = le32(&pkt, 16);
+        const target = le32(&pkt, 20);
+        const requested = le32(&pkt, 24);
+
+        var reply_property = requested;
+        if (selection != self.atoms.clipboard or requested == 0 or !self.owns_clipboard) {
+            reply_property = 0;
+        } else if (target == self.atoms.targets) {
+            const targets = [_]u32{ self.atoms.utf8_string, self.atoms.string };
+            self.changeProperty32On(requestor, requested, 4, &targets) catch {
+                reply_property = 0;
+            };
+        } else if (target == self.atoms.utf8_string or target == self.atoms.string) {
+            self.changeProperty8On(requestor, requested, target, self.clipboard_text[0..self.clipboard_len]) catch {
+                reply_property = 0;
+            };
+        } else {
+            reply_property = 0;
+        }
+        self.sendSelectionNotify(time, requestor, selection, target, reply_property);
+    }
+
+    fn changeProperty8On(self: *Window, target: u32, property: u32, typ: u32, value: []const u8) !void {
+        const padded = std.mem.alignForward(usize, value.len, 4);
+        if (24 + padded > self.req_buf.len) return error.SelectionTooLarge;
+        self.begin(18, 0); // ChangeProperty, replace
+        self.putU32(target);
+        self.putU32(property);
+        self.putU32(typ);
+        self.putU8(8);
+        self.putU8(0);
+        self.putU16(0);
+        self.putU32(@intCast(value.len));
+        self.putBytes(value);
+        try self.finish();
+    }
+
+    fn changeProperty32On(self: *Window, target: u32, property: u32, typ: u32, value: []const u32) !void {
+        if (24 + value.len * 4 > self.req_buf.len) return error.SelectionTooLarge;
+        self.begin(18, 0);
+        self.putU32(target);
+        self.putU32(property);
+        self.putU32(typ);
+        self.putU8(32);
+        self.putU8(0);
+        self.putU16(0);
+        self.putU32(@intCast(value.len));
+        for (value) |v| self.putU32(v);
+        try self.finish();
+    }
+
+    fn sendSelectionNotify(self: *Window, time: u32, requestor: u32, selection: u32, target: u32, property: u32) void {
+        self.begin(25, 0); // SendEvent, propagate = false
+        self.putU32(requestor);
+        self.putU32(0); // event mask (unused without propagation)
+        self.putU8(31); // SelectionNotify
+        self.putU8(0);
+        self.putU16(0); // sequence
+        self.putU32(time);
+        self.putU32(requestor);
+        self.putU32(selection);
+        self.putU32(target);
+        self.putU32(property);
+        self.putU32(0); // pad
+        self.putU32(0);
+        self.finish() catch return;
+        self.writer.interface.flush() catch return;
+    }
+
     // -- event handling ----------------------------------------------------
 
     fn enqueue(self: *Window, ev: Event) void {
@@ -607,8 +790,16 @@ pub const Window = struct {
             0 => std.debug.print("zipui: X error {d} (major {d})\n", .{ pkt[1], pkt[10] }),
             2, 3 => {
                 const keysym = self.keymap[pkt[1]];
-                const key = translateKey(keysym);
-                self.enqueue(if (code == 2) .{ .key_down = key } else .{ .key_up = key });
+                const state = le16(&pkt, 28);
+                const kev = KeyEvent{
+                    .key = translateKey(keysym),
+                    .mods = .{
+                        .shift = state & (1 << 0) != 0,
+                        .ctrl = state & (1 << 2) != 0,
+                        .alt = state & (1 << 3) != 0,
+                    },
+                };
+                self.enqueue(if (code == 2) .{ .key_down = kev } else .{ .key_up = kev });
             },
             4, 5 => {
                 if (pkt[1] >= 4 and pkt[1] <= 7) {
@@ -675,6 +866,13 @@ pub const Window = struct {
                     }
                 }
             },
+            29 => {
+                // SelectionClear: another client took the CLIPBOARD.
+                // Layout: time(4), owner(8), selection(12).
+                if (le32(&pkt, 12) == self.atoms.clipboard) self.owns_clipboard = false;
+            },
+            30 => self.handleSelectionRequest(pkt),
+            31 => {}, // SelectionNotify is consumed by clipboardRead's loop.
             33 => {
                 if (le32(&pkt, 8) == self.atoms.wm_protocols and le32(&pkt, 12) == self.atoms.wm_delete) {
                     self.enqueue(.close);

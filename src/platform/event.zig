@@ -32,6 +32,20 @@ pub const Key = union(enum) {
     unknown: u32,
 };
 
+/// Modifier state at the moment a key event was produced.
+pub const Modifiers = struct {
+    shift: bool = false,
+    ctrl: bool = false,
+    alt: bool = false,
+};
+
+/// A key edge plus the modifiers held during it. Widgets use `mods` for
+/// selection (shift) and the standard editing shortcuts (ctrl).
+pub const KeyEvent = struct {
+    key: Key,
+    mods: Modifiers = .{},
+};
+
 pub const Event = union(enum) {
     /// Part (or all) of the window needs repainting.
     expose: PixelRect,
@@ -45,8 +59,8 @@ pub const Event = union(enum) {
     mouse_up: struct { pos: Vec2, button: MouseButton },
     /// Wheel movement in notches; positive y scrolls down.
     scroll: Vec2,
-    key_down: Key,
-    key_up: Key,
+    key_down: KeyEvent,
+    key_up: KeyEvent,
     /// The window is going away (close button, WM_DELETE_WINDOW, ...).
     close,
 };

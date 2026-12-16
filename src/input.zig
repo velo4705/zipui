@@ -7,6 +7,8 @@ pub const Vec2 = geometry.Vec2;
 pub const Event = platform_event.Event;
 pub const MouseButton = platform_event.MouseButton;
 pub const Key = platform_event.Key;
+pub const Modifiers = platform_event.Modifiers;
+pub const KeyEvent = platform_event.KeyEvent;
 
 /// Input state visible to widgets during a frame.
 ///
@@ -20,10 +22,10 @@ pub const InputState = struct {
     released: bool = false,
     /// Wheel movement accumulated for this frame, in notches.
     scroll: Vec2 = .{},
-    key_pressed: ?Key = null,
+    key_pressed: ?KeyEvent = null,
     /// Every key-down edge in this event batch, in order. Text fields consume
     /// the whole queue; simple widgets can keep using `key_pressed`.
-    key_queue: [32]Key = undefined,
+    key_queue: [32]KeyEvent = undefined,
     key_len: usize = 0,
 
     pub fn apply(self: *InputState, ev: Event) void {
@@ -63,13 +65,13 @@ pub const InputState = struct {
         self.key_len = 0;
     }
 
-    pub fn keys(self: *const InputState) []const Key {
+    pub fn keys(self: *const InputState) []const KeyEvent {
         return self.key_queue[0..self.key_len];
     }
 
     pub fn keyWasPressed(self: InputState, key: Key) bool {
         const k = self.key_pressed orelse return false;
-        return std.meta.eql(k, key);
+        return std.meta.eql(k.key, key);
     }
 };
 
