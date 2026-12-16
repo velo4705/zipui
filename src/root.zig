@@ -1,8 +1,40 @@
 //! ziPUI public namespace.
 //!
-//! `Context` is the immediate-mode UI surface, `App` wires it to a native
-//! window, `Window` is the platform layer itself, and the remaining exports
-//! are the value types an application composes.
+//! ziPUI is an immediate-mode UI toolkit that paints with the CPU into a flat
+//! `[]u32` framebuffer and blits it to a native window - no GPU, no SDL/GLFW.
+//! `Context` is the widget surface, `App` wires it to a window and event loop,
+//! and the remaining exports are the value types an application composes.
+//!
+//! ## Quick start
+//!
+//! ```zig
+//! const zipui = @import("zipui");
+//!
+//! pub fn main(init: std.process.Init) !void {
+//!     var app = try zipui.App.init(init.gpa, init.io, .{
+//!         .window = .{ .title = "Hello", .width = 800, .height = 600 },
+//!     });
+//!     defer app.deinit();
+//!     try app.run(draw, null);
+//! }
+//!
+//! fn draw(ui: *zipui.Context, _: ?*anyopaque) void {
+//!     _ = ui.text("Hello, ziPUI", .{ .scale = 2 });
+//! }
+//! ```
+//!
+//! ## Frame rules
+//!
+//! - Every scope opened with `row`/`column`/`card`/`frameAt` must be closed
+//!   with `end()` before `endFrame()`. A `defer frame.end()` inside a loop
+//!   runs after the frame is already finished - use an explicit block instead.
+//! - Overlays (menus, modals, tooltips) are drawn last, laid out with
+//!   `frameAt`, and own input while open: set `input_locked` while drawing the
+//!   background so clicks and keys cannot leak through.
+//! - Focus is application-managed: assign `focused_id` to focus a text field
+//!   and read key edges from `input` for shortcuts.
+//! - Text is single-line ASCII from the embedded atlas; there is no shaping,
+//!   wrapping, IME or accessibility tree yet.
 
 const std = @import("std");
 
@@ -11,9 +43,13 @@ pub const Context = @import("context.zig").Context;
 pub const Frame = @import("context.zig").Frame;
 pub const FrameOptions = @import("context.zig").FrameOptions;
 pub const TextOptions = @import("context.zig").TextOptions;
+pub const TextInputOptions = @import("context.zig").TextInputOptions;
+pub const TextInputResult = @import("context.zig").TextInputResult;
 pub const ButtonOptions = @import("context.zig").ButtonOptions;
 pub const ButtonResult = @import("context.zig").ButtonResult;
+pub const BadgeOptions = @import("context.zig").BadgeOptions;
 pub const Align = @import("context.zig").Align;
+pub const Clipboard = @import("clipboard.zig").Clipboard;
 
 pub const Window = @import("platform/window.zig").Window;
 pub const WindowOptions = @import("platform/window.zig").Options;
@@ -44,6 +80,8 @@ pub const Border = @import("draw.zig").Border;
 pub const InputState = @import("input.zig").InputState;
 pub const InputEvent = @import("input.zig").Event;
 pub const Key = @import("input.zig").Key;
+pub const KeyEvent = @import("input.zig").KeyEvent;
+pub const Modifiers = @import("input.zig").Modifiers;
 pub const MouseButton = @import("input.zig").MouseButton;
 
 test {
@@ -59,4 +97,6 @@ test {
     _ = @import("color.zig");
     _ = @import("draw.zig");
     _ = @import("input.zig");
+    _ = @import("golden.zig");
+    _ = @import("fuzz.zig");
 }

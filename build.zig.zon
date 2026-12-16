@@ -14,5 +14,7 @@
         "docs",
         "third_party",
         "README.md",
+        "LICENSE",
+        "CONTRIBUTING.md",
     },
 }

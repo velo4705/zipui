@@ -134,6 +134,8 @@ const LayoutFrame = struct {
     background_color: ?Color = null,
     shadow: ?Shadow = null,
     rim: ?Color = null,
+    /// True for scopes placed with `frameAt`: they do not consume flow space.
+    out_of_flow: bool = false,
 
     fn recomputeContent(self: *LayoutFrame) void {
         self.content = self.outer.inset(self.padding);
@@ -369,6 +371,10 @@ pub const Context = struct {
     redraw_requested: bool = false,
     focused_id: ?u64 = null,
     click_consumed: bool = false,
+    /// While true, widgets still render but ignore mouse and keyboard input.
+    /// Apps raise it around background content while a modal or popup owns
+    /// the interaction, then lower it before drawing the popup itself.
+    input_locked: bool = false,
     text_cursors: [64]TextCursor = std.mem.zeroes([64]TextCursor),
     /// Optional platform clipboard, wired by the app driver.
     clipboard: ?Clipboard = null,
@@ -540,6 +546,7 @@ pub const Context = struct {
     /// First interactive widget under a mouse press claims the click. Later
     /// widgets in the same frame then know not to react to it.
     pub fn claimClick(self: *Context) bool {
+        if (self.input_locked) return false;
         if (self.click_consumed) return false;
         self.click_consumed = true;
         return true;
@@ -612,7 +619,6 @@ pub const Context = struct {
 
     fn pushFrame(self: *Context, axis: Axis, opts: FrameOptions, id: u64) Frame {
         std.debug.assert(self.depth > 0);
-        std.debug.assert(self.depth < max_layout_depth);
         const parent = &self.frames[self.depth - 1];
 
         const avail_w = if (parent.axis == .row) parent.content.right() - parent.cursor.x else parent.content.w;
@@ -624,17 +630,41 @@ pub const Context = struct {
         const x = if (parent.axis == .column) alignOffset(parent.content.x, parent.content.w, w, parent.cross_align) else parent.cursor.x;
         const y = if (parent.axis == .row) alignOffset(parent.content.y, parent.content.h, h, parent.cross_align) else parent.cursor.y;
 
+        return self.pushFrameRect(.{ .x = x, .y = y, .w = w, .h = h }, axis, opts, id, opts.width, opts.height, false);
+    }
+
+    /// Starts a layout scope at an explicit rectangle, outside the parent's
+    /// flow: the parent cursor does not advance. Overlays (modals, menus,
+    /// tooltips) use this to place ordinary widgets at absolute positions.
+    pub fn frameAt(self: *Context, rect: Rect, axis: Axis, opts: FrameOptions) Frame {
+        return self.pushFrameRect(rect, axis, opts, callsiteId(), rect.w, rect.h, true);
+    }
+
+    fn pushFrameRect(
+        self: *Context,
+        rect: Rect,
+        axis: Axis,
+        opts: FrameOptions,
+        id: u64,
+        explicit_width: ?f32,
+        explicit_height: ?f32,
+        out_of_flow: bool,
+    ) Frame {
+        std.debug.assert(self.depth > 0);
+        std.debug.assert(self.depth < max_layout_depth);
+
         var frame: LayoutFrame = .{
             .id = id,
             .axis = axis,
-            .outer = .{ .x = x, .y = y, .w = w, .h = h },
+            .outer = rect,
             .content = undefined,
             .padding = opts.padding,
             .gap = opts.gap,
             .cross_align = opts.cross_align,
             .cursor = undefined,
-            .explicit_width = opts.width,
-            .explicit_height = opts.height,
+            .explicit_width = explicit_width,
+            .explicit_height = explicit_height,
+            .out_of_flow = out_of_flow,
         };
         frame.recomputeContent();
 
@@ -710,7 +740,7 @@ pub const Context = struct {
         }
 
         self.depth -= 1;
-        if (self.depth > 0) {
+        if (self.depth > 0 and !f.out_of_flow) {
             const parent = &self.frames[self.depth - 1];
             if (parent.axis == .column) {
                 parent.cursor.y += final.h + parent.gap;
@@ -1036,7 +1066,7 @@ pub const Context = struct {
             .h = @floatFromInt(font.line_height),
         };
 
-        if (self.input.pressed) {
+        if (self.input.pressed and !self.input_locked) {
             if (hovered) {
                 if (self.claimClick()) {
                     self.focused_id = id;
@@ -1051,14 +1081,14 @@ pub const Context = struct {
         const focused = self.focused_id != null and self.focused_id.? == id;
         // Drag-select: while the button is held inside the field, the anchor
         // stays put and the caret follows the pointer.
-        if (self.input.mouse_down and hovered and focused) {
+        if (self.input.mouse_down and hovered and focused and !self.input_locked) {
             slot.cursor = indexForX(opts.buffer[0..len], self.input.mouse.x - inner.x);
         }
 
         var changed = false;
         var submitted = false;
 
-        if (focused) {
+        if (focused and !self.input_locked) {
             for (self.input.keys()) |kev| {
                 const mods = kev.mods;
                 switch (kev.key) {
@@ -1185,13 +1215,21 @@ pub const Context = struct {
         return .{ .rect = rect, .focused = focused, .changed = changed, .submitted = submitted };
     }
 
-    fn clipboardWrite(self: *Context, value: []const u8) void {
+    /// Publishes `value` to the platform clipboard, when one is attached.
+    pub fn clipboardWrite(self: *Context, value: []const u8) void {
         if (self.clipboard) |cb| cb.write(value);
     }
 
-    fn clipboardRead(self: *Context, buf: []u8) []const u8 {
+    /// Copies the platform clipboard into `buf`, returning the used slice.
+    pub fn clipboardRead(self: *Context, buf: []u8) []const u8 {
         const cb = self.clipboard orelse return "";
         return cb.read(buf);
+    }
+
+    /// Formats into the per-frame arena. The result stays valid until
+    /// `finishFrame`, so it can be passed straight to `textAt` or `roundedRect`.
+    pub fn format(self: *Context, comptime format_str: []const u8, args: anytype) []const u8 {
+        return std.fmt.allocPrint(self.arena.allocator(), format_str, args) catch "";
     }
 
     /// Small pill label. Allocates layout space like any other widget.
@@ -1264,7 +1302,7 @@ pub const Context = struct {
     /// Convenience for custom widgets: returns whether the pointer is inside
     /// `rect` and damages it when that state flips.
     pub fn hover(self: *Context, id: u64, rect: Rect) bool {
-        const hovered = rect.contains(self.input.mouse);
+        const hovered = !self.input_locked and rect.contains(self.input.mouse);
         self.track(id, rect, @intFromBool(hovered));
         return hovered;
     }
@@ -1494,6 +1532,25 @@ test "text input focuses, edits and submits" {
     _ = try ctx.endFrame();
     ctx.finishFrame();
     try std.testing.expect(r3.submitted);
+}
+
+test "frameAt places widgets at an absolute rect without moving the parent cursor" {
+    var ctx = try testContext(.{ .width = 300, .height = 200 });
+    defer ctx.deinit();
+    ctx.beginFrame();
+    const reserved = ctx.allocate(10, 10);
+    const overlay = Rect{ .x = 120, .y = 60, .w = 100, .h = 40 };
+    {
+        const f = ctx.frameAt(overlay, .row, .{ .padding = .all(4), .gap = 4 });
+        defer f.end();
+        const b = ctx.button("ok", .{ .id = 7, .min_width = 40 });
+        try std.testing.expectEqual(overlay.x + 4, b.rect.x);
+        try std.testing.expectEqual(overlay.y + 4, b.rect.y);
+    }
+    // The flow cursor is untouched by the overlay scope.
+    try std.testing.expectEqual(reserved.y + 10 + ctx.frames[0].gap, ctx.frames[0].cursor.y);
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
 }
 
 const MockClipboard = struct {

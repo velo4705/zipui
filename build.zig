@@ -75,6 +75,25 @@ pub fn build(b: *std.Build) void {
     const run_calc_step = b.step("run-calc", "Run the calculator");
     run_calc_step.dependOn(&run_calc_cmd.step);
 
+    // Dogfood product app: process manager with popups, modal and split pane.
+    const procs = b.addExecutable(.{
+        .name = "example_procs",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/process_manager.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zipui", .module = zipui },
+            },
+        }),
+    });
+    b.installArtifact(procs);
+    const run_procs_cmd = b.addRunArtifact(procs);
+    run_procs_cmd.step.dependOn(b.getInstallStep());
+    run_procs_cmd.addPassthruArgs();
+    const run_procs_step = b.step("run-procs", "Run the process manager dogfood app");
+    run_procs_step.dependOn(&run_procs_cmd.step);
+
     // Stress-test torture app + headless harness.
     const stress = b.addExecutable(.{
         .name = "example_stress",
