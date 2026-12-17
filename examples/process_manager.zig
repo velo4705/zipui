@@ -459,7 +459,10 @@ fn drawSplitter(ui: *zipui.Context, state: *State, rect: zipui.Rect) void {
 
 fn drawDetails(ui: *zipui.Context, state: *State, width: f32, height: f32) void {
     const t = ui.theme;
-    const col = ui.column(.{ .width = width, .height = height, .padding = .all(14), .gap = 8 });
+    // The pane scrolls when the window is too short for all the details.
+    const area = ui.beginScroll(.{ .id = 0xde7a11, .width = width, .height = height });
+    defer area.end();
+    const col = ui.column(.{ .width = ui.availableWidth(), .padding = .all(14), .gap = 8 });
     defer col.end();
 
     const p = state.selectedProc() orelse {
@@ -687,7 +690,10 @@ fn drawModal(ui: *zipui.Context, state: *State) void {
         _ = ui.text("Ctrl+A/C/X/V select and clipboard", .{ .color = t.text_muted, .id = 205 });
     } else {
         const p = if (state.filtered_len > 0) state.procs[state.filtered[@min(state.kill_idx, state.filtered_len - 1)]] else state.procs[0];
-        _ = ui.textFmt("This stops {s} (pid {d}) and removes it from the list.", .{ p.name, p.pid }, .{ .color = t.text_muted, .id = 206 });
+        _ = ui.textWrapped(
+            ui.format("This stops {s} (pid {d}) and removes it from the list.", .{ p.name, p.pid }),
+            .{ .color = t.text_muted, .id = 206 },
+        );
     }
 
     _ = ui.spacerTo(176);

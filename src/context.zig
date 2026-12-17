@@ -71,6 +71,39 @@ pub const TextOptions = struct {
     id: ?u64 = null,
 };
 
+pub const WrappedTextOptions = struct {
+    color: ?Color = null,
+    scale: u8 = 1,
+    id: ?u64 = null,
+    /// Wrap width. Null means the width available in the current scope.
+    max_width: ?f32 = null,
+    line_gap: f32 = 2,
+};
+
+pub const ScrollOptions = struct {
+    id: ?u64 = null,
+    width: ?f32 = null,
+    /// Visible height. Null fills the remaining space in the current scope.
+    height: ?f32 = null,
+    /// Pixels scrolled per wheel notch.
+    step: f32 = 48,
+    scrollbar: bool = true,
+};
+
+/// Handle to an open scroll viewport. Close it with `end()`; content drawn in
+/// between is clipped to the viewport and offset by the scroll position.
+pub const ScrollArea = struct {
+    ctx: *Context,
+    index: usize,
+    rect: Rect,
+    slot: usize,
+    scrollbar: bool,
+
+    pub fn end(self: ScrollArea) void {
+        self.ctx.endScroll(self);
+    }
+};
+
 pub const ButtonVariant = enum { primary, secondary, ghost, danger };
 
 pub const ButtonOptions = struct {
@@ -203,6 +236,14 @@ const TextCursor = struct {
 const TextSelection = struct {
     start: usize,
     end: usize,
+};
+
+/// Scroll offset for one viewport, kept across frames by id.
+const ScrollState = struct {
+    id: u64 = 0,
+    offset: f32 = 0,
+    content_h: f32 = 0,
+    last_frame: u64 = 0,
 };
 
 /// Removes `start..end` from a length-prefixed buffer, returning the new len.
@@ -376,6 +417,7 @@ pub const Context = struct {
     /// the interaction, then lower it before drawing the popup itself.
     input_locked: bool = false,
     text_cursors: [64]TextCursor = std.mem.zeroes([64]TextCursor),
+    scroll_states: [64]ScrollState = std.mem.zeroes([64]ScrollState),
     /// Optional platform clipboard, wired by the app driver.
     clipboard: ?Clipboard = null,
     /// Monotonic frame time in milliseconds, set by the app driver.
@@ -638,6 +680,72 @@ pub const Context = struct {
     /// tooltips) use this to place ordinary widgets at absolute positions.
     pub fn frameAt(self: *Context, rect: Rect, axis: Axis, opts: FrameOptions) Frame {
         return self.pushFrameRect(rect, axis, opts, callsiteId(), rect.w, rect.h, true);
+    }
+
+    /// Opens a scroll viewport. Content drawn until `end()` is laid out in a
+    /// column, offset by the wheel position and clipped to `rect`. The offset
+    /// is remembered per `opts.id` across frames.
+    pub fn beginScroll(self: *Context, opts: ScrollOptions) ScrollArea {
+        const id = opts.id orelse callsiteId();
+        const rect = self.allocate(opts.width, opts.height orelse self.availableHeight());
+        const slot = self.scrollSlot(id);
+        const st = &self.scroll_states[slot];
+        st.last_frame = self.frame_index;
+
+        if (!self.input_locked and rect.contains(self.input.mouse)) {
+            st.offset = @max(0, st.offset + self.input.scroll.y * opts.step);
+        }
+
+        const bar_w: f32 = if (opts.scrollbar) 8 else 0;
+        self.pushClip(rect);
+        const frame = self.pushFrameRect(
+            .{ .x = rect.x, .y = rect.y - st.offset, .w = @max(0, rect.w - bar_w), .h = rect.h },
+            .column,
+            .{},
+            id,
+            @max(0, rect.w - bar_w),
+            null,
+            true,
+        );
+        return .{ .ctx = self, .index = frame.index, .rect = rect, .slot = slot, .scrollbar = opts.scrollbar };
+    }
+
+    fn endScroll(self: *Context, area: ScrollArea) void {
+        const f = &self.frames[area.index];
+        const used = if (f.count == 0) 0 else (f.cursor.y - f.content.y) - f.gap;
+        const content_h = used + f.padding.top + f.padding.bottom;
+        self.popFrame(area.index);
+        self.popClip();
+
+        const st = &self.scroll_states[area.slot];
+        st.content_h = content_h;
+        const max = @max(0, content_h - area.rect.h);
+        st.offset = std.math.clamp(st.offset, 0, max);
+
+        if (area.scrollbar and max > 0) {
+            const t = self.theme;
+            const track_rect = Rect{
+                .x = area.rect.right() - 6,
+                .y = area.rect.y + 4,
+                .w = 4,
+                .h = area.rect.h - 8,
+            };
+            self.roundedRect(track_rect, 2, t.surface_active, null);
+            const thumb_h = @max(20, track_rect.h * (area.rect.h / content_h));
+            const thumb_y = track_rect.y + (st.offset / max) * (track_rect.h - thumb_h);
+            self.roundedRect(.{ .x = track_rect.x, .y = thumb_y, .w = track_rect.w, .h = thumb_h }, 2, t.accent, null);
+        }
+    }
+
+    fn scrollSlot(self: *Context, id: u64) usize {
+        var free: ?usize = null;
+        for (&self.scroll_states, 0..) |*st, i| {
+            if (st.id == id) return i;
+            if (free == null and (st.id == 0 or st.last_frame + 8 < self.frame_index)) free = i;
+        }
+        const idx = free orelse 0;
+        self.scroll_states[idx] = .{ .id = id };
+        return idx;
     }
 
     fn pushFrameRect(
@@ -933,6 +1041,61 @@ pub const Context = struct {
     pub fn measureText(_: *Context, str: []const u8, scale: u8) Vec2 {
         const m = font.measure(str, @max(1, scale));
         return .{ .x = m.w, .y = m.h };
+    }
+
+    /// Greedy word wrap: splits `text` into lines no wider than `max_width`
+    /// at the given scale. Explicit newlines start a new line, words longer
+    /// than a line are broken, and the line slices live in the frame arena.
+    pub fn wrapText(self: *Context, str: []const u8, max_width: f32, scale: u8) []const []const u8 {
+        const alloc = self.arena.allocator();
+        const s: u8 = @max(1, scale);
+        var lines: std.ArrayList([]const u8) = .empty;
+        if (max_width <= 0) {
+            lines.append(alloc, str) catch {};
+            return lines.toOwnedSlice(alloc) catch &.{};
+        }
+        var start: usize = 0;
+        var last_space: usize = 0;
+        var i: usize = 0;
+        while (i < str.len) {
+            if (str[i] == '\n') {
+                lines.append(alloc, str[start..i]) catch {};
+                i += 1;
+                start = i;
+                last_space = i;
+                continue;
+            }
+            if (i > start and font.measure(str[start .. i + 1], s).w > max_width) {
+                const cut = if (last_space > start) last_space else i;
+                lines.append(alloc, str[start..cut]) catch {};
+                i = if (str[cut] == ' ') cut + 1 else cut;
+                start = i;
+                last_space = i;
+                continue;
+            }
+            if (str[i] == ' ') last_space = i;
+            i += 1;
+        }
+        if (start < str.len) lines.append(alloc, str[start..]) catch {};
+        return lines.toOwnedSlice(alloc) catch &.{};
+    }
+
+    /// Draws `text` wrapped to `opts.max_width` (or the available width) as a
+    /// single damage-tracked widget and returns its rectangle.
+    pub fn textWrapped(self: *Context, str: []const u8, opts: WrappedTextOptions) Rect {
+        const scale: u8 = @max(1, opts.scale);
+        const max_w = opts.max_width orelse self.availableWidth();
+        const line_h = @as(f32, @floatFromInt(font.line_height)) * @as(f32, @floatFromInt(scale)) + opts.line_gap;
+        const lines = self.wrapText(str, max_w, scale);
+        const rect = self.allocate(if (opts.max_width != null) max_w else null, line_h * @as(f32, @floatFromInt(lines.len)));
+        const color = opts.color orelse self.theme.text;
+        var y = rect.y;
+        for (lines) |line| {
+            self.textAt(.{ .x = rect.x, .y = y }, line, .{ .color = color, .scale = scale });
+            y += line_h;
+        }
+        self.track(opts.id orelse callsiteId(), rect, textSignature(str, color, scale));
+        return rect;
     }
 
     fn textImpl(self: *Context, str: []const u8, opts: TextOptions, id: u64) Rect {
@@ -1551,6 +1714,72 @@ test "frameAt places widgets at an absolute rect without moving the parent curso
     try std.testing.expectEqual(reserved.y + 10 + ctx.frames[0].gap, ctx.frames[0].cursor.y);
     _ = try ctx.endFrame();
     ctx.finishFrame();
+}
+
+test "wrapText breaks on words and respects the width" {
+    var ctx = try testContext(.{ .width = 200, .height = 100 });
+    defer ctx.deinit();
+    ctx.beginFrame();
+
+    const lines = ctx.wrapText("the quick brown fox jumps over the lazy dog", 80, 1);
+    try std.testing.expect(lines.len > 1);
+    for (lines) |line| {
+        try std.testing.expect(ctx.measureText(line, 1).x <= 80);
+    }
+
+    // Explicit newlines always start a new line.
+    const two = ctx.wrapText("alpha\nbeta", 500, 1);
+    try std.testing.expectEqual(@as(usize, 2), two.len);
+    try std.testing.expectEqualStrings("alpha", two[0]);
+    try std.testing.expectEqualStrings("beta", two[1]);
+
+    // A single word wider than the line is broken instead of overflowing.
+    const long = ctx.wrapText("supercalifragilisticexpialidocious", 40, 1);
+    try std.testing.expect(long.len > 1);
+    for (long) |line| {
+        try std.testing.expect(ctx.measureText(line, 1).x <= 40);
+    }
+
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+}
+
+test "scroll area offsets, clamps and remembers its position" {
+    var ctx = try testContext(.{ .width = 200, .height = 120 });
+    defer ctx.deinit();
+
+    ctx.input.mouse = .{ .x = 10, .y = 10 };
+    ctx.input.apply(.{ .scroll = .{ .y = 3 } });
+
+    var frame: usize = 0;
+    while (frame < 2) : (frame += 1) {
+        ctx.beginFrame();
+        {
+            const area = ctx.beginScroll(.{ .id = 77, .height = 100 });
+            defer area.end();
+            var i: usize = 0;
+            while (i < 20) : (i += 1) _ = ctx.text("row", .{ .id = 100 + i });
+        }
+        _ = try ctx.endFrame();
+        ctx.finishFrame();
+    }
+    const st = ctx.scroll_states[0];
+    try std.testing.expect(st.offset > 0);
+    try std.testing.expect(st.content_h > 100);
+    try std.testing.expect(st.offset <= st.content_h - 100);
+
+    // A huge wheel burst clamps to the bottom.
+    ctx.input.apply(.{ .scroll = .{ .y = 1000 } });
+    ctx.beginFrame();
+    {
+        const area = ctx.beginScroll(.{ .id = 77, .height = 100 });
+        defer area.end();
+        var i: usize = 0;
+        while (i < 20) : (i += 1) _ = ctx.text("row", .{ .id = 100 + i });
+    }
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expectEqual(ctx.scroll_states[0].content_h - 100, ctx.scroll_states[0].offset);
 }
 
 const MockClipboard = struct {

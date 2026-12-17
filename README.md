@@ -34,7 +34,8 @@ At 640x480 the sidebar and detail pane collapse so the table keeps the width:
 - [x] Dirty-rectangle tracking with merging, clipping and bounded coalescing
 - [x] Parallel dirty-region rasterization: large regions split into horizontal bands across OS threads (4K full redraw p50 4.7 ms, down from 10.1 ms serial)
 - [x] Immediate-mode layout: `ui.row().padding(16).gap(8)`, columns, cards with auto height
-- [x] Widget helpers: text, formatted text, button (4 variants with hover/press/click), single-line text input, badge, separator, spacer
+- [x] Widget helpers: text, formatted text, word-wrapped text, button (4 variants with hover/press/click), single-line text input, badge, separator, spacer
+- [x] Scroll viewports with a wheel offset, clipping and a scrollbar (offset remembered per id)
 - [x] Native X11 window with `PutImage` blitting, pure Zig, no libX11
 - [x] Event-driven loop that blocks in `poll` (0% idle CPU) and ticks only while hover or focus animations run
 - [x] Per-frame arena reset with `.retain_capacity`
@@ -44,7 +45,7 @@ At 640x480 the sidebar and detail pane collapse so the table keeps the width:
 - [x] Style gallery (`zig build run-gallery`) with 7 themes and live switching
 - [x] Calculator sample (`zig build run-calc`) with a tested expression evaluator
 - [ ] Wayland, Win32 and Cocoa backends
-- [ ] Glyph cache, text shaping, scrolling, IME, accessibility
+- [ ] Glyph cache, text shaping, IME, accessibility
 
 Measured on the development machine with `ReleaseSmall`:
 
@@ -194,6 +195,15 @@ const dialog = ui.frameAt(centered, .column, .{
 });
 defer dialog.end();
 // ... ordinary widgets for the modal ...
+```
+
+Scrolling and wrapping work the same way:
+
+```zig
+const area = ui.beginScroll(.{ .id = 7, .height = 240 });
+defer area.end();
+_ = ui.textWrapped("A long paragraph is broken at word boundaries to fit the width.", .{});
+_ = ui.button("Still fully interactive", .{});
 ```
 
 ## Architecture

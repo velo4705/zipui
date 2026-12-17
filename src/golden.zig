@@ -128,12 +128,32 @@ fn sceneModal(ui: *Context) void {
     });
 }
 
+fn sceneWrappedScroll(ui: *Context) void {
+    const t = ui.theme;
+    const col = ui.column(.{ .padding = .all(12), .gap = 8, .width = 280 });
+    defer col.end();
+    _ = ui.text("Wrapped text", .{ .scale = 2, .color = t.text, .id = 50 });
+    _ = ui.textWrapped(
+        "The quick brown fox jumps over the lazy dog while the rasterizer clips every line to the available width.",
+        .{ .color = t.text_muted, .id = 51 },
+    );
+    // Scroll a short viewport so the golden frame shows the offset and the bar.
+    ui.input.apply(.{ .scroll = .{ .y = 2 } });
+    ui.input.mouse = .{ .x = 20, .y = 120 };
+    const area = ui.beginScroll(.{ .id = 52, .height = 70 });
+    defer area.end();
+    for (0..10) |i| {
+        _ = ui.textFmt("scrollable row {d}", .{i}, .{ .color = t.text, .id = 60 + i });
+    }
+}
+
 const scenes = [_]Scene{
     .{ .name = "buttons", .width = 260, .height = 210, .theme = Theme.dark, .build = sceneButtons, .hash = 0x20439737a6de64d1 },
     .{ .name = "selection", .width = 300, .height = 100, .theme = Theme.dark, .build = sceneSelection, .hash = 0x8160e18686f21ed4, .min_coverage = 0.02 },
     .{ .name = "nested-clips", .width = 300, .height = 180, .theme = Theme.dark, .build = sceneClips, .hash = 0x55f93247ef2135f2 },
     .{ .name = "custom-theme", .width = 360, .height = 220, .theme = Theme.nord, .build = sceneTheme, .hash = 0x3f50430a8acc27a3 },
     .{ .name = "modal", .width = 420, .height = 260, .theme = Theme.dark, .build = sceneModal, .hash = 0x1fc961b1ae0b8986 },
+    .{ .name = "wrapped-scroll", .width = 320, .height = 300, .theme = Theme.dark, .build = sceneWrappedScroll, .hash = 0x3e06da14d3c6e670 },
 };
 
 test "golden scenes match their pixel hashes" {
