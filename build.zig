@@ -14,6 +14,11 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
     });
+    // The Win32 backend calls USER32/GDI32 directly (Zig links kernel32).
+    if (target.result.os.tag == .windows) {
+        zipui.linkSystemLibrary("user32", .{});
+        zipui.linkSystemLibrary("gdi32", .{});
+    }
 
     // Phase 1 demo executable.
     const example = b.addExecutable(.{

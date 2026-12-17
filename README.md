@@ -37,6 +37,9 @@ At 640x480 the sidebar and detail pane collapse so the table keeps the width:
 - [x] Widget helpers: text, formatted text, word-wrapped text, button (4 variants with hover/press/click), single-line text input, badge, separator, spacer
 - [x] Scroll viewports with a wheel offset, clipping and a scrollbar (offset remembered per id)
 - [x] Native X11 window with `PutImage` blitting, pure Zig, no libX11
+- [x] Native Win32 window with GDI blitting and clipboard support (cross-compiled and CI-verified; not yet run on Windows hardware)
+- [x] Semantic node tree (role, label, value, bounds) collected per frame for accessibility bridges
+- [x] IME pre-edit composition model in the text input (drawn and underlined, committed as character events)
 - [x] Event-driven loop that blocks in `poll` (0% idle CPU) and ticks only while hover or focus animations run
 - [x] Per-frame arena reset with `.retain_capacity`
 - [x] Pair kerning and eased 120-140 ms hover transitions that damage only the animated rectangle
@@ -44,8 +47,9 @@ At 640x480 the sidebar and detail pane collapse so the table keeps the width:
 - [x] Offscreen backend for CI and screenshots
 - [x] Style gallery (`zig build run-gallery`) with 7 themes and live switching
 - [x] Calculator sample (`zig build run-calc`) with a tested expression evaluator
-- [ ] Wayland, Win32 and Cocoa backends
-- [ ] Glyph cache, text shaping, IME, accessibility
+- [ ] Wayland and Cocoa backends
+- [ ] Platform IME bridge, AT-SPI/UI Automation/NSAccessibility exposure
+- [ ] Glyph cache, text shaping
 
 Measured on the development machine with `ReleaseSmall`:
 
@@ -267,7 +271,8 @@ The Linux/X11 target is the current backend. `src/platform/x11.zig` implements t
 - Text uses a multi-resolution Noto Sans LCD atlas (see `third_party/Noto-OFL.txt`): no runtime font files, glyph cache or shaping yet. Subpixel order is assumed RGB.
 - Text input is single-line ASCII with selection and clipboard support, but no IME, multi-line editing or undo.
 - Horizontal linear gradients rasterize one column at a time (the vertical path is the SIMD fast path).
-- X11 only; there is no Wayland backend yet.
+- X11 only on Linux; there is no Wayland backend yet. The Win32 backend compiles for `x86_64-windows-gnu` but has not been run on Windows hardware, and there is no Cocoa backend.
+- IME pre-edit is modeled in the input state and drawn by the text field, but no backend emits composition events yet.
 
 ## License
 

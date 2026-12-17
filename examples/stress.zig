@@ -260,6 +260,8 @@ const Hist = struct {
 };
 
 fn readRssKib(io: Io) u32 {
+    // /proc only exists on Linux; the harness still builds elsewhere.
+    if (comptime @import("builtin").os.tag != .linux) return 0;
     const file = Io.Dir.cwd().openFile(io, "/proc/self/status", .{}) catch return 0;
     defer file.close(io);
     var buf: [4096]u8 = undefined;

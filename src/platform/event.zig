@@ -46,6 +46,29 @@ pub const KeyEvent = struct {
     mods: Modifiers = .{},
 };
 
+/// In-progress IME composition. It is drawn but not committed to the text
+/// buffer; the platform sends a new `preedit` event (possibly empty) whenever
+/// it changes, and commits the result as normal character events.
+pub const Preedit = struct {
+    text: [64]u8 = undefined,
+    len: usize = 0,
+    /// Byte offset of the composition caret inside `text`.
+    cursor: usize = 0,
+
+    pub fn init(str: []const u8, cursor: usize) Preedit {
+        var p: Preedit = .{};
+        const n = @min(str.len, p.text.len);
+        @memcpy(p.text[0..n], str[0..n]);
+        p.len = n;
+        p.cursor = @min(cursor, n);
+        return p;
+    }
+
+    pub fn slice(self: *const Preedit) []const u8 {
+        return self.text[0..self.len];
+    }
+};
+
 pub const Event = union(enum) {
     /// Part (or all) of the window needs repainting.
     expose: PixelRect,
@@ -61,6 +84,8 @@ pub const Event = union(enum) {
     scroll: Vec2,
     key_down: KeyEvent,
     key_up: KeyEvent,
+    /// IME composition changed. Replaces the previous pre-edit text.
+    preedit: Preedit,
     /// The window is going away (close button, WM_DELETE_WINDOW, ...).
     close,
 };

@@ -1,8 +1,9 @@
 //! Platform window facade.
 //!
-//! Phase 1 ships two backends: a native X11 client written directly against
-//! the wire protocol (`x11.zig`) and an offscreen backend for CI (`headless.zig`).
-//! Wayland, Win32 and Cocoa slot in behind this same interface later.
+//! Current backends: a native X11 client written directly against the wire
+//! protocol (`x11.zig`), a native Win32 window with GDI blitting (`win32.zig`,
+//! cross-compiled and CI-verified only) and an offscreen backend for CI
+//! (`headless.zig`). Wayland and Cocoa slot in behind this same interface.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -15,7 +16,7 @@ pub const MouseButton = event_mod.MouseButton;
 pub const Key = event_mod.Key;
 pub const PixelRect = geometry.PixelRect;
 
-pub const Backend = enum { auto, x11, headless };
+pub const Backend = enum { auto, x11, win32, headless };
 
 pub const Options = struct {
     title: []const u8 = "ZiPUI",
@@ -31,13 +32,31 @@ pub const Options = struct {
 pub const Window = struct {
     backend: union(BackendKind) {
         x11: if (supports_x11) @import("x11.zig").Window else void,
+        win32: if (supports_win32) @import("win32.zig").Window else void,
         headless: @import("headless.zig").Window,
     },
 
-    const BackendKind = enum { x11, headless };
+    const BackendKind = enum { x11, win32, headless };
     const supports_x11 = builtin.os.tag != .windows;
+    const supports_win32 = builtin.os.tag == .windows;
 
     pub fn init(gpa: std.mem.Allocator, io: Io, opts: Options) !Window {
+        if (supports_win32 and opts.backend != .headless) {
+            const win32 = @import("win32.zig");
+            const win = win32.Window.init(gpa, io, .{
+                .title = opts.title,
+                .width = opts.width,
+                .height = opts.height,
+            }) catch |err| {
+                std.debug.print("zipui: could not create Win32 window ({t}); falling back to headless\n", .{err});
+                return .{ .backend = .{ .headless = @import("headless.zig").Window.init(.{
+                    .width = opts.width,
+                    .height = opts.height,
+                }) } };
+            };
+            return .{ .backend = .{ .win32 = win } };
+        }
+
         const want_x11 = supports_x11 and
             opts.backend != .headless and
             opts.display != null and
@@ -70,14 +89,16 @@ pub const Window = struct {
 
     pub fn deinit(self: *Window) void {
         switch (self.backend) {
-            .x11 => |*w| w.deinit(),
+            .x11 => |*w| backendDeinit(w),
+            .win32 => |*w| backendDeinit(w),
             .headless => |*w| w.deinit(),
         }
     }
 
     pub fn size(self: *const Window) geometry.Size {
         return switch (self.backend) {
-            .x11 => |*w| w.size(),
+            .x11 => |*w| backendSize(w),
+            .win32 => |*w| backendSize(w),
             .headless => |*w| w.size(),
         };
     }
@@ -90,7 +111,8 @@ pub const Window = struct {
     /// Waits up to `timeout_ms` for an event (negative blocks forever).
     pub fn nextEventTimeout(self: *Window, timeout_ms: i32) ?Event {
         return switch (self.backend) {
-            .x11 => |*w| w.nextEventTimeout(timeout_ms),
+            .x11 => |*w| backendNextEvent(w, timeout_ms),
+            .win32 => |*w| backendNextEvent(w, timeout_ms),
             .headless => |*w| w.nextEvent(),
         };
     }
@@ -98,14 +120,16 @@ pub const Window = struct {
     /// Drains a pending event without blocking, if any.
     pub fn pollEvent(self: *Window) ?Event {
         return switch (self.backend) {
-            .x11 => |*w| w.pollEvent(),
+            .x11 => |*w| backendPollEvent(w),
+            .win32 => |*w| backendPollEvent(w),
             .headless => |*w| w.pollEvent(),
         };
     }
 
     pub fn present(self: *Window, pixels: []const u32, stride: u32, regions: []const PixelRect) !void {
         switch (self.backend) {
-            .x11 => |*w| try w.present(pixels, stride, regions),
+            .x11 => |*w| try backendPresent(w, pixels, stride, regions),
+            .win32 => |*w| try backendPresent(w, pixels, stride, regions),
             .headless => |*w| try w.present(pixels, stride, regions),
         }
     }
@@ -113,7 +137,8 @@ pub const Window = struct {
     /// Reads the platform clipboard into `buf`, returning the used slice.
     pub fn clipboardRead(self: *Window, buf: []u8) []const u8 {
         return switch (self.backend) {
-            .x11 => |*w| w.clipboardRead(buf),
+            .x11 => |*w| backendClipboardRead(w, buf),
+            .win32 => |*w| backendClipboardRead(w, buf),
             .headless => |*w| w.clipboardRead(buf),
         };
     }
@@ -121,7 +146,8 @@ pub const Window = struct {
     /// Publishes `text` to the platform clipboard.
     pub fn clipboardWrite(self: *Window, text: []const u8) void {
         switch (self.backend) {
-            .x11 => |*w| w.clipboardWrite(text),
+            .x11 => |*w| backendClipboardWrite(w, text),
+            .win32 => |*w| backendClipboardWrite(w, text),
             .headless => |*w| w.clipboardWrite(text),
         }
     }
@@ -130,3 +156,42 @@ pub const Window = struct {
         return std.meta.activeTag(self.backend) == .headless;
     }
 };
+
+// Backends that do not exist on the current target are `void` in the union.
+// The switch arms still have to type-check, so these helpers compile the call
+// away entirely when there is no backend value.
+
+fn backendDeinit(w: anytype) void {
+    if (comptime @TypeOf(w.*) == void) return;
+    w.deinit();
+}
+
+fn backendSize(w: anytype) geometry.Size {
+    if (comptime @TypeOf(w.*) == void) unreachable;
+    return w.size();
+}
+
+fn backendNextEvent(w: anytype, timeout_ms: i32) ?Event {
+    if (comptime @TypeOf(w.*) == void) unreachable;
+    return w.nextEventTimeout(timeout_ms);
+}
+
+fn backendPollEvent(w: anytype) ?Event {
+    if (comptime @TypeOf(w.*) == void) unreachable;
+    return w.pollEvent();
+}
+
+fn backendPresent(w: anytype, pixels: []const u32, stride: u32, regions: []const PixelRect) !void {
+    if (comptime @TypeOf(w.*) == void) return;
+    try w.present(pixels, stride, regions);
+}
+
+fn backendClipboardRead(w: anytype, buf: []u8) []const u8 {
+    if (comptime @TypeOf(w.*) == void) return "";
+    return w.clipboardRead(buf);
+}
+
+fn backendClipboardWrite(w: anytype, text: []const u8) void {
+    if (comptime @TypeOf(w.*) == void) return;
+    w.clipboardWrite(text);
+}

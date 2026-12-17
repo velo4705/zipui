@@ -25,6 +25,7 @@ const clipboard_mod = @import("clipboard.zig");
 const font = @import("render/font.zig");
 const dirty_mod = @import("render/dirty.zig");
 const rasterizer = @import("render/rasterizer.zig");
+const semantics_mod = @import("semantics.zig");
 
 pub const Vec2 = geometry.Vec2;
 pub const Rect = geometry.Rect;
@@ -39,6 +40,8 @@ pub const GradientAxis = draw.GradientAxis;
 pub const DrawCommand = draw.DrawCommand;
 pub const InputState = input_mod.InputState;
 pub const DirtyRectTracker = dirty_mod.DirtyRectTracker;
+pub const Semantics = semantics_mod.Tree;
+pub const SemanticRole = semantics_mod.Role;
 pub const Clipboard = clipboard_mod.Clipboard;
 pub const KeyEvent = input_mod.KeyEvent;
 pub const Modifiers = input_mod.Modifiers;
@@ -420,6 +423,8 @@ pub const Context = struct {
     scroll_states: [64]ScrollState = std.mem.zeroes([64]ScrollState),
     /// Optional platform clipboard, wired by the app driver.
     clipboard: ?Clipboard = null,
+    /// Accessibility nodes registered by widgets during this frame.
+    semantics: semantics_mod.Tree = .{},
     /// Monotonic frame time in milliseconds, set by the app driver.
     frame_time_ms: f64 = 0,
     animations: [max_animations]Animation = std.mem.zeroes([max_animations]Animation),
@@ -597,6 +602,7 @@ pub const Context = struct {
     pub fn beginFrame(self: *Context) void {
         std.debug.assert(self.depth == 0);
         self.commands.clearRetainingCapacity();
+        self.semantics.clear();
         self.frame_index += 1;
         self.click_consumed = false;
 
@@ -696,6 +702,7 @@ pub const Context = struct {
             st.offset = @max(0, st.offset + self.input.scroll.y * opts.step);
         }
 
+        self.semantics.add(.{ .id = id, .role = .scroll_area, .bounds = rect });
         const bar_w: f32 = if (opts.scrollbar) 8 else 0;
         self.pushClip(rect);
         const frame = self.pushFrameRect(
@@ -1104,6 +1111,7 @@ pub const Context = struct {
         const rect = self.allocate(m.w, m.h);
         const color = opts.color orelse self.theme.text;
         self.track(id, rect, textSignature(str, color, scale));
+        self.semantics.add(.{ .id = id, .role = .text, .label = str, .bounds = rect });
         _ = self.appendCommand(.{ .text = .{
             .pos = .{ .x = rect.x, .y = rect.y },
             .text = str,
@@ -1163,6 +1171,7 @@ pub const Context = struct {
             .scale = 1,
         } });
 
+        self.semantics.add(.{ .id = opts.id orelse id, .role = .button, .label = label, .bounds = rect });
         return .{ .rect = rect, .hovered = hovered, .pressed = pressed, .clicked = clicked };
     }
 
@@ -1333,11 +1342,15 @@ pub const Context = struct {
         }
 
         const content = opts.buffer[0..len];
-        const caret_x = font.measure(content[0..slot.cursor], 1).w;
+        const preedit = if (focused) self.input.preedit.slice() else "";
+        const preedit_cursor = if (focused) @min(self.input.preedit.cursor, preedit.len) else 0;
+        const caret_x = font.measure(content[0..slot.cursor], 1).w +
+            font.measure(preedit[0..preedit_cursor], 1).w;
         const scroll: f32 = if (focused) @max(0, caret_x - (inner.w - 2)) else 0;
 
         var sig = std.hash.Wyhash.init(0x7e47);
         sig.update(content);
+        sig.update(preedit);
         sig.update(std.mem.asBytes(&focused));
         sig.update(std.mem.asBytes(&hovered));
         sig.update(std.mem.asBytes(&slot.cursor));
@@ -1365,6 +1378,16 @@ pub const Context = struct {
         } else {
             self.textAt(.{ .x = inner.x - scroll, .y = text_y }, content, .{ .color = t.text });
         }
+        if (preedit.len > 0) {
+            const px = inner.x + font.measure(content[0..slot.cursor], 1).w - scroll;
+            self.textAt(.{ .x = px, .y = text_y }, preedit, .{ .color = t.accent });
+            self.fill(.{
+                .x = px,
+                .y = text_y + @as(f32, @floatFromInt(font.line_height)) - 2,
+                .w = font.measure(preedit, 1).w,
+                .h = 1,
+            }, t.accent);
+        }
         if (focused) {
             self.fill(.{
                 .x = inner.x + caret_x - scroll,
@@ -1375,6 +1398,13 @@ pub const Context = struct {
         }
         self.popClip();
 
+        self.semantics.add(.{
+            .id = id,
+            .role = .text_field,
+            .label = opts.placeholder,
+            .value = content,
+            .bounds = rect,
+        });
         return .{ .rect = rect, .focused = focused, .changed = changed, .submitted = submitted };
     }
 
@@ -1414,6 +1444,7 @@ pub const Context = struct {
             .border = opts.border,
         } });
         self.textCentered(rect, label, .{ .color = fg });
+        self.semantics.add(.{ .id = id, .role = .badge, .label = label, .bounds = rect });
         return rect;
     }
 
@@ -1473,6 +1504,17 @@ pub const Context = struct {
     /// Public escape hatch for custom widgets that manage their own visuals.
     pub fn trackRect(self: *Context, id: u64, rect: Rect, signature: u64) void {
         self.track(id, rect, signature);
+    }
+
+    /// Registers an accessibility node. Built-in widgets do this themselves;
+    /// custom widgets (dialogs, lists) call it directly.
+    pub fn semantic(self: *Context, node: semantics_mod.Node) void {
+        self.semantics.add(node);
+    }
+
+    /// Nodes collected during this frame, valid until `finishFrame`.
+    pub fn semanticNodes(self: *const Context) []const semantics_mod.Node {
+        return self.semantics.items();
     }
 
     /// Compares a widget's visual state with the previous frame and damages
@@ -1780,6 +1822,68 @@ test "scroll area offsets, clamps and remembers its position" {
     _ = try ctx.endFrame();
     ctx.finishFrame();
     try std.testing.expectEqual(ctx.scroll_states[0].content_h - 100, ctx.scroll_states[0].offset);
+}
+
+test "semantic nodes describe text, buttons and text fields" {
+    var ctx = try testContext(.{ .width = 200, .height = 100 });
+    defer ctx.deinit();
+    var buf: [16]u8 = undefined;
+    @memcpy(buf[0..2], "hi");
+    var len: usize = 2;
+
+    ctx.beginFrame();
+    _ = ctx.text("hello", .{ .id = 1 });
+    _ = ctx.button("go", .{ .id = 2 });
+    _ = ctx.textInput(.{ .id = 3, .buffer = &buf, .length = &len });
+    const nodes = ctx.semanticNodes();
+    try std.testing.expectEqual(@as(usize, 3), nodes.len);
+    try std.testing.expect(nodes[0].role == .text);
+    try std.testing.expectEqualStrings("hello", nodes[0].label);
+    try std.testing.expect(nodes[1].role == .button);
+    try std.testing.expectEqualStrings("go", nodes[1].label);
+    try std.testing.expect(nodes[2].role == .text_field);
+    try std.testing.expectEqualStrings("hi", nodes[2].value);
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+
+    // The tree is per-frame: it does not retain last frame's widgets.
+    ctx.beginFrame();
+    _ = ctx.text("next", .{ .id = 4 });
+    try std.testing.expectEqual(@as(usize, 1), ctx.semanticNodes().len);
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+}
+
+test "IME pre-edit is drawn but never committed to the buffer" {
+    var ctx = try testContext(.{ .width = 220, .height = 100 });
+    defer ctx.deinit();
+    var buf: [16]u8 = undefined;
+    @memcpy(buf[0..2], "hi");
+    var len: usize = 2;
+
+    // Focus the field.
+    ctx.input.apply(.{ .mouse_down = .{ .pos = .{ .x = 5, .y = 5 }, .button = .left } });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 700, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    ctx.input.apply(.{ .mouse_up = .{ .pos = .{ .x = 5, .y = 5 }, .button = .left } });
+
+    ctx.input.apply(.{ .preedit = input_mod.Preedit.init("nih", 2) });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 700, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expectEqualStrings("hi", buf[0..len]);
+    try std.testing.expectEqualStrings("nih", ctx.input.preedit.slice());
+
+    // An empty pre-edit clears the composition.
+    ctx.input.apply(.{ .preedit = .{} });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 700, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expectEqual(@as(usize, 0), ctx.input.preedit.len);
 }
 
 const MockClipboard = struct {

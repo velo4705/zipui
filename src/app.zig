@@ -129,7 +129,7 @@ pub const App = struct {
                 if (std.meta.activeTag(kev.key) == .escape) return false;
             },
             // Input edges are consumed by the next frame build.
-            .mouse_move, .mouse_leave, .mouse_down, .mouse_up, .scroll, .key_up => self.ctx.input.apply(ev),
+            .mouse_move, .mouse_leave, .mouse_down, .mouse_up, .scroll, .key_up, .preedit => self.ctx.input.apply(ev),
         }
         return true;
     }

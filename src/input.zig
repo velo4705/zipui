@@ -9,6 +9,7 @@ pub const MouseButton = platform_event.MouseButton;
 pub const Key = platform_event.Key;
 pub const Modifiers = platform_event.Modifiers;
 pub const KeyEvent = platform_event.KeyEvent;
+pub const Preedit = platform_event.Preedit;
 
 /// Input state visible to widgets during a frame.
 ///
@@ -27,6 +28,9 @@ pub const InputState = struct {
     /// the whole queue; simple widgets can keep using `key_pressed`.
     key_queue: [32]KeyEvent = undefined,
     key_len: usize = 0,
+    /// IME composition text. Level state: it stays until the platform sends a
+    /// new (possibly empty) pre-edit event, and is never committed directly.
+    preedit: Preedit = .{},
 
     pub fn apply(self: *InputState, ev: Event) void {
         switch (ev) {
@@ -52,6 +56,7 @@ pub const InputState = struct {
                     self.key_len += 1;
                 }
             },
+            .preedit => |p| self.preedit = p,
             .key_up, .resize, .expose, .close => {},
         }
     }

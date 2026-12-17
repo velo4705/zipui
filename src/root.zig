@@ -53,6 +53,8 @@ pub const ButtonResult = @import("context.zig").ButtonResult;
 pub const BadgeOptions = @import("context.zig").BadgeOptions;
 pub const Align = @import("context.zig").Align;
 pub const Clipboard = @import("clipboard.zig").Clipboard;
+pub const Preedit = @import("input.zig").Preedit;
+pub const Semantics = @import("semantics.zig");
 
 pub const Window = @import("platform/window.zig").Window;
 pub const WindowOptions = @import("platform/window.zig").Options;
@@ -102,4 +104,5 @@ test {
     _ = @import("input.zig");
     _ = @import("golden.zig");
     _ = @import("fuzz.zig");
+    _ = @import("semantics.zig");
 }
