@@ -1296,6 +1296,13 @@ pub const Context = struct {
                         }
                         opts.length.* = len;
                     },
+                    .space => {
+                        if (len < opts.buffer.len or slot.selection(len) != null) {
+                            len = replaceSelection(opts.buffer, len, slot, " ");
+                            changed = true;
+                        }
+                        opts.length.* = len;
+                    },
                     .backspace => {
                         if (slot.selection(len)) |sel| {
                             len = deleteRange(opts.buffer, len, sel.start, sel.end);
@@ -1965,6 +1972,31 @@ test "text input selects, copies, cuts and pastes" {
     ctx.finishFrame();
     try std.testing.expectEqual(@as(usize, 0), len);
     try std.testing.expectEqualStrings("hello", clip.data[0..clip.len]);
+}
+
+test "space inserts into a focused text field" {
+    var ctx = try testContext(.{ .width = 220, .height = 100 });
+    defer ctx.deinit();
+    var buf: [8]u8 = undefined;
+    @memcpy(buf[0..2], "hi");
+    var len: usize = 2;
+
+    ctx.input.apply(.{ .mouse_down = .{ .pos = .{ .x = 60, .y = 5 }, .button = .left } });
+    ctx.beginFrame();
+    _ = ctx.textInput(.{ .id = 800, .buffer = &buf, .length = &len });
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    ctx.input.apply(.{ .mouse_up = .{ .pos = .{ .x = 60, .y = 5 }, .button = .left } });
+    ctx.input.mouse = .{ .x = 500, .y = 500 };
+    try std.testing.expectEqual(@as(?u64, 800), ctx.focused_id);
+
+    ctx.input.apply(.{ .key_down = .{ .key = .space } });
+    ctx.beginFrame();
+    const res = ctx.textInput(.{ .id = 800, .buffer = &buf, .length = &len });
+    try std.testing.expect(res.changed);
+    _ = try ctx.endFrame();
+    ctx.finishFrame();
+    try std.testing.expectEqualStrings("hi ", buf[0..len]);
 }
 
 test "text input blurs on an outside click" {

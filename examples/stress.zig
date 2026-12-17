@@ -428,6 +428,8 @@ pub fn main(init: std.process.Init) !void {
             .width = 1200,
             .height = 900,
             .display = init.environ_map.get("DISPLAY"),
+            .wayland_display = init.environ_map.get("WAYLAND_DISPLAY"),
+            .runtime_dir = init.environ_map.get("XDG_RUNTIME_DIR"),
             .xauthority = init.environ_map.get("XAUTHORITY"),
             .home = init.environ_map.get("HOME"),
             .backend = if (headless) .headless else .auto,

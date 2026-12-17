@@ -37,6 +37,7 @@ At 640x480 the sidebar and detail pane collapse so the table keeps the width:
 - [x] Widget helpers: text, formatted text, word-wrapped text, button (4 variants with hover/press/click), single-line text input, badge, separator, spacer
 - [x] Scroll viewports with a wheel offset, clipping and a scrollbar (offset remembered per id)
 - [x] Native X11 window with `PutImage` blitting, pure Zig, no libX11
+- [x] Native Wayland backend (wl_shm + xdg-shell, pure Zig): double-buffered presents, keyboard/pointer input, resize and close; no clipboard yet
 - [x] Native Win32 window with GDI blitting and clipboard support (cross-compiled and CI-verified; not yet run on Windows hardware)
 - [x] Semantic node tree (role, label, value, bounds) collected per frame for accessibility bridges
 - [x] IME pre-edit composition model in the text input (drawn and underlined, committed as character events)
@@ -47,7 +48,7 @@ At 640x480 the sidebar and detail pane collapse so the table keeps the width:
 - [x] Offscreen backend for CI and screenshots
 - [x] Style gallery (`zig build run-gallery`) with 7 themes and live switching
 - [x] Calculator sample (`zig build run-calc`) with a tested expression evaluator
-- [ ] Wayland and Cocoa backends
+- [ ] Cocoa backend
 - [ ] Platform IME bridge, AT-SPI/UI Automation/NSAccessibility exposure
 - [ ] Glyph cache, text shaping
 
@@ -261,7 +262,7 @@ The command list, layout stack and widget-state table are fixed or capacity-reta
 
 ## Platform layer
 
-The Linux/X11 target is the current backend. `src/platform/x11.zig` implements the protocol subset directly: connection setup with MIT-MAGIC-COOKIE-1 auth, window/GC creation, atoms and window properties, keyboard mapping, `PutImage`, the `CLIPBOARD` selection, and the event packets for expose, resize, pointer, keyboard and close. The socket is waited on with `std.posix.poll`, so idle windows cost nothing.
+Linux has two native backends. `src/platform/x11.zig` implements the X11 protocol subset directly: connection setup with MIT-MAGIC-COOKIE-1 auth, window/GC creation, atoms and window properties, keyboard mapping, `PutImage`, the `CLIPBOARD` selection, and the event packets for expose, resize, pointer, keyboard and close. `src/platform/wayland.zig` speaks the Wayland wire protocol itself: registry globals, `wl_shm` buffers, xdg-shell toplevels, keyboard and pointer events. Both wait on their socket with `poll`, so idle windows cost nothing.
 
 `src/platform/window.zig` is the facade every other part of the framework uses. Win32, Cocoa and Wayland backends slot in there without touching the UI or render layers.
 
@@ -271,7 +272,7 @@ The Linux/X11 target is the current backend. `src/platform/x11.zig` implements t
 - Text uses a multi-resolution Noto Sans LCD atlas (see `third_party/Noto-OFL.txt`): no runtime font files, glyph cache or shaping yet. Subpixel order is assumed RGB.
 - Text input is single-line ASCII with selection and clipboard support, but no IME, multi-line editing or undo.
 - Horizontal linear gradients rasterize one column at a time (the vertical path is the SIMD fast path).
-- X11 only on Linux; there is no Wayland backend yet. The Win32 backend compiles for `x86_64-windows-gnu` but has not been run on Windows hardware, and there is no Cocoa backend.
+- The Wayland backend has no clipboard, touch, HiDPI buffer scale or input-method support yet, and its keyboard mapping assumes a US layout. The Win32 backend compiles for `x86_64-windows-gnu` but has not been run on Windows hardware. There is no Cocoa backend.
 - IME pre-edit is modeled in the input state and drawn by the text field, but no backend emits composition events yet.
 
 ## License
