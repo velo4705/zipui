@@ -28,6 +28,13 @@ At 640x480 the sidebar and detail pane collapse so the table keeps the width:
 
 ![Process manager at 640x480](docs/procs-small.png)
 
+The email client (`examples/email.zig`) at 1280x900: folder sidebar, searchable
+message list, reading pane with wrapped body text, and a compose overlay.
+
+![Email client](docs/mail.png)
+
+![Compose overlay](docs/mail-compose.png)
+
 ## Status
 
 - [x] Software rasterizer: clipped solid fills, alpha blending, anti-aliased SDF rounded rectangles with borders, linear and radial gradients, multi-lobe SDF drop shadows with top rim lights, LCD subpixel text
@@ -56,11 +63,11 @@ Measured on the development machine with `ReleaseSmall`:
 
 | Metric | example_basic | example_gallery (1200x900) |
 | --- | --- | --- |
-| Binary size | 535 KiB | 557 KiB (statically linked, stripped) |
-| Resident memory | ~2.4 MiB | ~9.5 MiB (4.3 MiB framebuffer + 4.3 MiB cached background layer) |
+| Binary size | 547 KiB | 572 KiB (statically linked, stripped) |
+| Resident memory | ~2.6 MiB | ~9.6 MiB (4.3 MiB framebuffer + 4.3 MiB cached background layer) |
 | Idle CPU | 0 ticks over 3 s | 0 ticks over 3 s (sleeping in `poll`) |
 
-The calculator (420x600) uses 571 KiB and about 2.0 MiB RSS, also with 0 idle CPU ticks.
+The calculator (420x600) uses 583 KiB and about 2.2 MiB RSS, also with 0 idle CPU ticks.
 
 ## Stress test (100k rows, 4K, 100k frames)
 
@@ -107,8 +114,8 @@ peak RAM  ~=  base runtime (1.5-2 MB)
           +  application data
 ```
 
-Measured points: 420x600 calculator 2.0 MiB; 720x480 demo 2.4 MiB; 1200x900 studio
-9.5 MiB (4.12 MiB framebuffer + 4.12 MiB background layer, 5.3 MiB without the layer);
+Measured points: 420x600 calculator 2.2 MiB; 720x480 demo 2.6 MiB; 1200x900 studio
+9.6 MiB (4.12 MiB framebuffer + 4.12 MiB background layer, ~5.4 MiB without the layer);
 3840x2160 33.4 MiB (31.6 MiB framebuffer). Widget count and row count add almost
 nothing: the per-frame arena and the virtualized layout mean 100,000 rows cost the UI
 no more memory than 30.
@@ -269,7 +276,7 @@ Linux has two native backends. `src/platform/x11.zig` implements the X11 protoco
 ## Known limitations
 
 - Layout is single-pass and intrinsic sizing is limited: containers auto-size along their main axis; the cross axis shrinks to content only for start/stretch alignment (centered children are positioned against the provisional extent).
-- Text uses a multi-resolution Noto Sans LCD atlas (see `third_party/Noto-OFL.txt`): no runtime font files, glyph cache or shaping yet. Subpixel order is assumed RGB.
+- Text uses a multi-resolution Ubuntu LCD atlas (see `third_party/Noto-OFL.txt`): no runtime font files, glyph cache or shaping yet. Subpixel order is assumed RGB.
 - Text input is single-line ASCII with selection and clipboard support, but no IME, multi-line editing or undo.
 - Horizontal linear gradients rasterize one column at a time (the vertical path is the SIMD fast path).
 - The Wayland backend has no clipboard, touch, HiDPI buffer scale or input-method support yet, and its keyboard mapping assumes a US layout. The Win32 backend compiles for `x86_64-windows-gnu` but has not been run on Windows hardware. There is no Cocoa backend.

@@ -215,6 +215,7 @@ const Animation = struct {
     value: f32 = 0,
     start_ms: f64 = 0,
     duration_ms: f32 = 160,
+    easing: Context.Easing = .out_cubic,
     active: bool = false,
 };
 
@@ -547,7 +548,37 @@ pub const Context = struct {
     /// per frame with a stable id; the app keeps ticking frames while any
     /// animation is still active, which keeps the damage confined to the
     /// widget's rectangle.
+    /// Easing curves for `animateWith`.
+    pub const Easing = enum { linear, out_cubic, in_out_cubic, out_back };
+
+    pub fn ease(easing: Easing, t: f32) f32 {
+        const x = std.math.clamp(t, 0, 1);
+        return switch (easing) {
+            .linear => x,
+            .out_cubic => 1 - (1 - x) * (1 - x) * (1 - x),
+            .in_out_cubic => if (x < 0.5)
+                4 * x * x * x
+            else
+                1 - @as(f32, 8) * (1 - x) * (1 - x) * (1 - x) / 2,
+            .out_back => blk: {
+                const c1: f32 = 1.70158;
+                const c3 = c1 + 1;
+                const u = x - 1;
+                break :blk 1 + c3 * u * u * u + c1 * u * u;
+            },
+        };
+    }
+
+    /// Animates a value toward `target` with the default ease-out curve.
     pub fn animate(self: *Context, id: u64, target: f32, duration_ms: f32) f32 {
+        return self.animateWith(id, target, duration_ms, .out_cubic);
+    }
+
+    /// Returns an eased value that moves from its previous value to `target`
+    /// over `duration_ms`. The app loop keeps ticking while any animation is
+    /// active (`animationsActive`). A newly seen id starts at the target, so
+    /// widgets do not animate in from zero on their first frame.
+    pub fn animateWith(self: *Context, id: u64, target: f32, duration_ms: f32, easing: Easing) f32 {
         var chosen: ?*Animation = null;
         var free: ?*Animation = null;
         for (&self.animations) |*a| {
@@ -562,11 +593,12 @@ pub const Context = struct {
             slot.* = .{ .id = id, .value = target, .to = target };
             break :blk slot;
         };
-        if (a.to != target or a.duration_ms != duration_ms) {
+        if (a.to != target or a.duration_ms != duration_ms or a.easing != easing) {
             a.from = a.value;
             a.to = target;
             a.start_ms = self.frame_time_ms;
             a.duration_ms = @max(1, duration_ms);
+            a.easing = easing;
             a.active = a.from != a.to;
         }
         if (!a.active) return a.to;
@@ -577,8 +609,7 @@ pub const Context = struct {
             return a.to;
         }
         const t = std.math.clamp(elapsed / a.duration_ms, 0, 1);
-        const f: f32 = @floatCast(t);
-        const eased = 1 - (1 - f) * (1 - f) * (1 - f);
+        const eased = ease(easing, @floatCast(t));
         a.value = a.from + (a.to - a.from) * eased;
         return a.value;
     }
@@ -1972,6 +2003,41 @@ test "text input selects, copies, cuts and pastes" {
     ctx.finishFrame();
     try std.testing.expectEqual(@as(usize, 0), len);
     try std.testing.expectEqualStrings("hello", clip.data[0..clip.len]);
+}
+
+test "easing curves hit their endpoints and keep their shape" {
+    for ([_]Context.Easing{ .linear, .out_cubic, .in_out_cubic, .out_back }) |easing| {
+        try std.testing.expectEqual(@as(f32, 0), Context.ease(easing, 0));
+        try std.testing.expectEqual(@as(f32, 1), Context.ease(easing, 1));
+        try std.testing.expectEqual(@as(f32, 0), Context.ease(easing, -1));
+        try std.testing.expectEqual(@as(f32, 1), Context.ease(easing, 2));
+    }
+    try std.testing.expectEqual(@as(f32, 0.25), Context.ease(.linear, 0.25));
+    try std.testing.expect(Context.ease(.out_cubic, 0.5) > 0.5);
+    // out_back overshoots before settling.
+    var peak: f32 = 0;
+    var i: usize = 0;
+    while (i <= 100) : (i += 1) peak = @max(peak, Context.ease(.out_back, @as(f32, @floatFromInt(i)) / 100));
+    try std.testing.expect(peak > 1.0);
+}
+
+test "animateWith interpolates to the target and settles" {
+    var ctx = try testContext(.{ .width = 100, .height = 100 });
+    defer ctx.deinit();
+    ctx.frame_time_ms = 0;
+    // A new id starts at its target (no animate-in on first appearance).
+    try std.testing.expectEqual(@as(f32, 0), ctx.animateWith(9, 0, 100, .linear));
+    try std.testing.expectEqual(@as(f32, 0), ctx.animateWith(9, 1, 100, .linear));
+    try std.testing.expect(ctx.animationsActive());
+    ctx.frame_time_ms = 50;
+    try std.testing.expectEqual(@as(f32, 0.5), ctx.animateWith(9, 1, 100, .linear));
+    ctx.frame_time_ms = 150;
+    try std.testing.expectEqual(@as(f32, 1), ctx.animateWith(9, 1, 100, .linear));
+    try std.testing.expect(!ctx.animationsActive());
+    // Retargeting restarts from the current value.
+    ctx.frame_time_ms = 200;
+    try std.testing.expectEqual(@as(f32, 1), ctx.animateWith(9, 0, 100, .linear));
+    try std.testing.expect(ctx.animationsActive());
 }
 
 test "space inserts into a focused text field" {

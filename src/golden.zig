@@ -148,12 +148,12 @@ fn sceneWrappedScroll(ui: *Context) void {
 }
 
 const scenes = [_]Scene{
-    .{ .name = "buttons", .width = 260, .height = 210, .theme = Theme.dark, .build = sceneButtons, .hash = 0x20439737a6de64d1 },
-    .{ .name = "selection", .width = 300, .height = 100, .theme = Theme.dark, .build = sceneSelection, .hash = 0x8160e18686f21ed4, .min_coverage = 0.02 },
-    .{ .name = "nested-clips", .width = 300, .height = 180, .theme = Theme.dark, .build = sceneClips, .hash = 0x55f93247ef2135f2 },
-    .{ .name = "custom-theme", .width = 360, .height = 220, .theme = Theme.nord, .build = sceneTheme, .hash = 0x3f50430a8acc27a3 },
-    .{ .name = "modal", .width = 420, .height = 260, .theme = Theme.dark, .build = sceneModal, .hash = 0x1fc961b1ae0b8986 },
-    .{ .name = "wrapped-scroll", .width = 320, .height = 300, .theme = Theme.dark, .build = sceneWrappedScroll, .hash = 0x3e06da14d3c6e670 },
+    .{ .name = "buttons", .width = 260, .height = 210, .theme = Theme.dark, .build = sceneButtons, .hash = 0xee87bb838a54232f },
+    .{ .name = "selection", .width = 300, .height = 100, .theme = Theme.dark, .build = sceneSelection, .hash = 0x1803cd7f2354355d, .min_coverage = 0.02 },
+    .{ .name = "nested-clips", .width = 300, .height = 180, .theme = Theme.dark, .build = sceneClips, .hash = 0xaff1384e86694601 },
+    .{ .name = "custom-theme", .width = 360, .height = 220, .theme = Theme.nord, .build = sceneTheme, .hash = 0x98739f92a70bea39 },
+    .{ .name = "modal", .width = 420, .height = 260, .theme = Theme.dark, .build = sceneModal, .hash = 0x36430307952b1bb1 },
+    .{ .name = "wrapped-scroll", .width = 320, .height = 300, .theme = Theme.dark, .build = sceneWrappedScroll, .hash = 0xaade797b6aa14bf4 },
 };
 
 test "golden scenes match their pixel hashes" {

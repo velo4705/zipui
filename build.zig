@@ -99,6 +99,25 @@ pub fn build(b: *std.Build) void {
     const run_procs_step = b.step("run-procs", "Run the process manager dogfood app");
     run_procs_step.dependOn(&run_procs_cmd.step);
 
+    // Email client demo: three panes, search, compose modal, 1280x900.
+    const email = b.addExecutable(.{
+        .name = "example_email",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/email.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zipui", .module = zipui },
+            },
+        }),
+    });
+    b.installArtifact(email);
+    const run_email_cmd = b.addRunArtifact(email);
+    run_email_cmd.step.dependOn(b.getInstallStep());
+    run_email_cmd.addPassthruArgs();
+    const run_email_step = b.step("run-mail", "Run the email client demo");
+    run_email_step.dependOn(&run_email_cmd.step);
+
     // Stress-test torture app + headless harness.
     const stress = b.addExecutable(.{
         .name = "example_stress",
